@@ -68,6 +68,22 @@ object SettingKeys {
     val RECALL_MODE = Def("recall_mode", Type.STRING, "best_split", "召回时机", "best_split=进度到 71% 再召回；immediate=一发现立刻召回", choices = listOf("best_split", "immediate"))
     val RECALL_EXTERNAL_ON = b("recall_external_on", false, "增强识别", "被雇佣时模块偶尔认不出来、就不会召回。打开后模块不再核对通知：只要宠物在打工、这趟工又不是模块开的，就按上面选的时机召回。注意：你自己在 QQ 里亲手开的工也会被召回")
     val HIRE_ON = b("hire_on", false, "开工雇佣好友", "开工时雇佣一个好友，优先挑加成最高的，不能雇就换下一个")
+
+    // —— 冲榜（v3）——
+    /** 冲榜状态快照（JSON）。引擎自己维护，界面只读。 */
+    val RANK_PUSH_JSON = Def("rank_push_json", Type.STRING, "", "冲榜状态", "冲榜状态机快照，由引擎写入，别手改。")
+    /** 冲榜总开关。 */
+    val RANK_RUN = b("rank_run", false, "冲榜开关", "冲榜总开关，开了才由冲榜接管决策。")
+    /** 冲榜模式。 */
+    val RANK_MODE = Def(
+        "rank_mode", Type.STRING, "none", "冲榜模式",
+        "none=不开；work_cut=工分榜卡分；study_cut=学分榜卡分；normal=立即冲榜",
+        choices = listOf("none", "work_cut", "study_cut", "normal"),
+    )
+    /** 冲榜总时长上限（分钟）。 */
+    val RANK_CAP_MIN = i("rank_cap_min", 24 * 60, "冲榜总时长上限", "冲榜累计跑到这个分钟数就停，默认 1440 分钟（24 小时）", 60L..4320L)
+    /** 卡分完成后自动转普通冲榜。 */
+    val RANK_CONTINUE = b("rank_continue", true, "卡分后续挂", "卡分那一趟跑完后是否接着普通冲榜，直到手动停或达上限。")
     val SCHEDULE_JSON = Def("schedule_json", Type.STRING, "", "自定义排班", "整份排班的数据，干活方式选排班时生效")
 
     // —— v2 新增 ——
@@ -135,17 +151,6 @@ object SettingKeys {
     val SETTLE_BUFFER_S = i("settle_buffer_s", 5, "结算等待", "任务时间到了之后，等多少秒再去结算；设得太小，服务器可能还没结清而拒绝", 0L..300L)
     val LOG_KEEP_DAYS = i("log_keep_days", 3, "日志保留天数", "按天的日志文件保留几天，含今天，1 到 14", 1L..14L)
 
-    // —— 冲榜（v3 新增）：连续做学工冲榜，含周日跨零点卡分 ——
-    val RANK_RUN = b("rank_run", false, "冲榜", "冲榜总开关。打开后按下面选的模式连续做学工，达到总时长上限或手动关闭才停", exp = true)
-    val RANK_MODE = Def(
-        "rank_mode", Type.STRING, "work_cut", "冲榜模式",
-        "work_cut=工分榜卡分：周日 20:00 开 4 小时打工，结算落在周一 0:00 之后；study_cut=学分榜卡分：周日 21:45 开 135 分钟学习；normal=立即冲榜：不等时刻，每趟挑最长的一档",
-        choices = listOf("work_cut", "study_cut", "normal"),
-        experimental = true,
-    )
-    val RANK_CAP_MIN = i("rank_cap_min", 1440, "冲榜总时长上限", "连续冲榜最多跑多少分钟，到点自动收工；0=不限", 0L..10080L)
-    val RANK_CONTINUE = b("rank_continue_after_cut", true, "卡分后继续冲榜", "卡分那一趟完成后接着按普通冲榜跑；关掉则做完卡分就收工", exp = true)
-    
     val ALL: List<Def> = listOf(
         AUTO_ON, ATTR, ADV_MODE, AUTO_GOAL, STUDY_BRAKE, ADV_MAX, ADV_ONLY_NAME, ADV_WEATHER_RECALL_ON, WORK_CAREER, HIRE_ALERT_ON, RECALL_ON, RECALL_MODE, RECALL_EXTERNAL_ON, HIRE_ON, SCHEDULE_JSON,
         GOLD_RESERVE, ATTR_LOSS_BUDGET, STAMINA_FLOOR, CLEAN_FLOOR, FEED_FULL_ON, AUTO_BUY, BISCUIT_PRICE, SOAP_PRICE, HIRE_MAX, PK_ON, PK_BLACKLIST_ON_LOSS, PK_MAX,
@@ -154,7 +159,7 @@ object SettingKeys {
         FRIEND_CARE_ON, FRIEND_CARE_MAX, FRIEND_CARE_FLOOR, FRIEND_ONECLICK_ON, FRIEND_ONECLICK_MAX, DAILY_REPORT_ON,
         MAIL_CLAIM_ON, SETTLE_CLAIM_ON, ATTR_READ_ON, EXP_READ_ON, PK_MARGIN, SPARK_ON, SPARK_MAX, SPARK_PER_ROUND, SPARK_REMIND_ON,
         SPARK_TONIGHT_ON, SPARK_TONIGHT_AT, SPARK_RETURN_ON, PAT_ON, PAT_SPARK_ONLY, HIRED_POLL_ON, FEED_PUSH_ON,
-        ALARM_CLOCK_ON, SCREEN_PAUSE_ON, NOTIFY_OPEN, NIGHT_PAUSE_ON, NIGHT_PAUSE_START, NIGHT_PAUSE_END, SHORT_ADV_GAP_S, SETTLE_BUFFER_S, LOG_KEEP_DAYS,RANK_RUN, RANK_MODE, RANK_CAP_MIN, RANK_CONTINUE,
+        ALARM_CLOCK_ON, SCREEN_PAUSE_ON, NOTIFY_OPEN, NIGHT_PAUSE_ON, NIGHT_PAUSE_START, NIGHT_PAUSE_END, SHORT_ADV_GAP_S, SETTLE_BUFFER_S, LOG_KEEP_DAYS,
     )
 
     private val BY_KEY = ALL.associateBy { it.key }
