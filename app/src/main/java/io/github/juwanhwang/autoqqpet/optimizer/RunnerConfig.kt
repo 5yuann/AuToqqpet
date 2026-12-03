@@ -114,6 +114,11 @@ data class RunnerConfig(
     /** 夜间暂停时段起止（当天第几分钟，本机时间）：默认 01:30–06:30；开始 > 结束表示跨零点。 */
     val nightPauseStartMin: Int = PauseGate.DEFAULT_START_MIN,
     val nightPauseEndMin: Int = PauseGate.DEFAULT_END_MIN,
+        // —— 冲榜 ——
+    val rankRun: Boolean = false,
+    val rankMode: String = "work_cut",
+    val rankCapMinutes: Int = 1440,
+    val rankContinueAfterCut: Boolean = true,
 ) {
     /** 任务模式原文（mix/work/only/custom）。 */
     val mode: String get() = when { adventureOnly -> "only"; scheduleMode -> "custom"; solverMode -> "auto"; workFirst -> "work"; else -> "mix" }
@@ -199,6 +204,10 @@ data class RunnerConfig(
                 nightPauseOn = K.bool(sp, K.NIGHT_PAUSE_ON),
                 nightPauseStartMin = K.int(sp, K.NIGHT_PAUSE_START),
                 nightPauseEndMin = K.int(sp, K.NIGHT_PAUSE_END),
+                                rankRun = K.bool(sp, K.RANK_RUN),
+                rankMode = K.string(sp, K.RANK_MODE),
+                rankCapMinutes = K.int(sp, K.RANK_CAP_MIN),
+                rankContinueAfterCut = K.bool(sp, K.RANK_CONTINUE),
             )
         }
     }
