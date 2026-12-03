@@ -17,6 +17,10 @@ buildscript {
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${kotlinVersion}"
         classpath "org.jetbrains.kotlin:compose-compiler-gradle-plugin:${kotlinVersion}"
     }
+    tasks.withType(Test).configureEach {
+    systemProperty 'robolectric.dependency.repo.url', 'https://maven.aliyun.com/repository/public'
+    systemProperty 'robolectric.dependency.repo.id', 'aliyun'
+    }
 }
 
 tasks.register('clean', Delete) {
