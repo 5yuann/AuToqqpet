@@ -9,13 +9,15 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
+        maven { url 
+               'https://maven.aliyun.com/repository/public/' }
+        maven { url 
+               'https://maven.aliyun.com/repository/google/' }
+        maven { url 
+               'https://mirrors.tencent.com/nexus/repository/maven-public/' }
         google()
         mavenCentral()
-        maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
-        maven { url 'https://maven.aliyun.com/repository/public/' }
-        maven { url 'https://maven.aliyun.com/repository/google/' }
-    }
+        gradlePluginPortal()
 }
-
 rootProject.name = "Autoqqpet"
 include ':app'
