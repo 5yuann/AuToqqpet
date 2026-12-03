@@ -18,6 +18,14 @@ import io.github.juwanhwang.autoqqpet.pet.StepKind
 import io.github.juwanhwang.autoqqpet.pet.service.ItemFamily
 import io.github.juwanhwang.autoqqpet.pet.StoryStatus
 import io.github.juwanhwang.autoqqpet.pet.TaskManager
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankBridge
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankFlow
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankMath
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankMode
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankOutcome
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankPushConfig
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankPushState
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankRules
 
 /**
  * 自动执行状态机。一次 [tick] 依次走这些**阶段**，每个阶段要么“处理完、排好下一次唤醒、返回”，要么放行到下一阶段：
@@ -77,6 +85,14 @@ class AutoRunner(
     jobCache: CatalogReader.JobCache = CatalogReader.JobCache.NONE,
     /** 屏幕是否亮着（息屏暂停用；宿主从 QQ 进程侧 PowerManager.isInteractive 读，查不到按亮着算、不误停）。 */
     private val screenInteractive: () -> Boolean = { true },
+    /** 冲榜状态现读（每轮一次，不缓存）。 */
+    private val liveRankJson: () -> String = { "" },
+    /** 冲榜状态回写。 */
+    private val saveRankJson: (String) -> Unit = {},
+    /** 冲榜开关与模式现读，格式 `1|normal`（1=开，后面是模式名小写）。 */
+    private val liveRankSwitch: () -> String = { "0|none" },
+    /** 冲榜配置现读（上限/续挂）。 */
+    private val rankConfig: () -> RankPushConfig = { RankPushConfig() },
 ) {
 
     /** 同一拒绝码的连续被拒次数：跨 pending 周期保留（清了 pending 也接着数），开工成功或换码才清零。退避按它算。 */
@@ -820,8 +836,125 @@ class AutoRunner(
         )
     }
 
+    /** 最近一次提示过的收益档（变化才提示一次）。 */
+    private var lastRankBand: String = ""
+
+    private fun yieldBandOf(minutes: Int): String = when {
+        minutes < RankRules.DECAY1_MIN -> "100%"
+        minutes < RankRules.DECAY2_MIN -> "25%"
+        else -> "10%"
+    }
+
+    /**
+     * 冲榜分支（v3）。返回 null = 不接管，交回原有决策链（只冒险 / 排班 / 求解器）。
+     *
+     * 冲榜与排班是两套意图：用户拨冲榜开关时不应该还要先去改排班，所以它在 decide 最前面接管。
+     * 停止条件只有三个：手停、次数耗尽、到总时长上限。收益衰减只提示（见 [yieldBandOf]），不参与停止。
+     */
+    private fun rankBranch(snap: Snapshot): Decision? {
+        val nowMs = System.currentTimeMillis()
+        val raw = liveRankSwitch()
+        val on = raw.substringBefore('|').trim() == "1"
+        val mode = RankMode.of(raw.substringAfter('|', "none").trim().uppercase())
+
+        var st = RankPushState.decode(liveRankJson())
+
+        // 开关关着 / 模式 none：以设置为准，落盘的运行态不能自己续命
+        if (!on || mode == RankMode.NONE) {
+            if (st.running) {
+                saveRankJson(RankFlow.stop(st, "用户关闭冲榜").encode())
+                log("🏁 冲榜收工：用户关闭")
+            }
+            return null
+        }
+
+        if (!st.running) {
+            // 上一次是自己收工的（到上限 / 次数耗尽）：不自动重启，等用户关掉再拨开
+            if (st.stoppedReason.isNotEmpty() && st.mode == mode) return null
+            val cfg0 = rankConfig()
+            st = RankFlow.start(mode, nowMs, cfg0.capMinutes)
+            saveRankJson(st.encode())
+            lastRankBand = yieldBandOf(st.elapsedMin(nowMs))
+            log("🚩 冲榜开始：${mode.cn}（总时长上限 ${cfg0.capMinutes} 分钟）")
+        }
+        val cfg = rankConfig()
+        val cutMode = st.mode == RankMode.WORK_CUT || st.mode == RankMode.STUDY_CUT
+
+        // 卡分只做一趟：开工时刻已钉住且已过结算点 -> 转普通冲榜或收工
+        if (cutMode && st.cutStartedAtMs > 0L &&
+            nowMs >= st.cutStartedAtMs + st.cutDurationMin * 60_000L + 90_000L
+        ) {
+            val next = RankFlow.afterCut(st, cfg, nowMs)
+            // 收工时保留 mode：它是“本轮已收工”的标记，否则下一轮会被当成新会话又开一遍
+            saveRankJson(if (next.running) next.encode() else next.copy(mode = st.mode).encode())
+            if (next.running) {
+                log("✅ 卡分这一趟已结算，转普通冲榜续挂")
+                st = next
+            } else {
+                log("🏁 卡分完成，收工：${next.stoppedReason}")
+                return Decision(Kind.IDLE, "冲榜收工", next.stoppedReason, cause = "rank-stop")
+            }
+        }
+
+        // 卡分：到点前只等着，绝不抢跑（早一秒都可能把结算拖到周一 0:00 之前）
+        if (cutMode) {
+            val plan = RankMath.cutPlan(java.time.LocalDateTime.now(), st.mode, cfg)
+            if (plan != null) {
+                val startMs = plan.start.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                if (nowMs < startMs) {
+                    armAt(RankMath.wakeAtForCut(plan).coerceAtLeast(nowMs + 1_000L), "rank-cut-wait")
+                    return Decision(
+                        Kind.IDLE, "冲榜待命",
+                        "卡分将在 ${plan.start} 开工，提前 ${RankRules.WAKE_LEAD_SEC}s 唤醒待命",
+                        cause = "rank-wait",
+                    )
+                }
+            }
+        }
+
+        // 收益衰减只提示、不停
+        val band = yieldBandOf(st.elapsedMin(nowMs))
+        if (band != lastRankBand) {
+            if (lastRankBand.isNotEmpty() && band != "100%") {
+                log("📉 冲榜收益降到 $band（已跑 ${st.elapsedMin(nowMs)} 分钟），按策略继续跑，不停")
+            }
+            lastRankBand = band
+        }
+
+        return when (val out = RankBridge.evaluate(st, cfg, snap, nowMs, null, config.staminaFloor, config.cleanFloor)) {
+            RankOutcome.NotMine -> null
+
+            is RankOutcome.Task -> {
+                if (cutMode && st.cutStartedAtMs == 0L) {
+                    saveRankJson(st.copy(cutStartedAtMs = nowMs, cutDurationMin = out.pick.durationMin).encode())
+                    val mondayMs = RankMath.nextMondayMidnight(java.time.LocalDateTime.now())
+                        .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    if (!RankMath.cutCrossesMidnight(nowMs, out.pick.durationMin, mondayMs)) {
+                        log("⚠️ 卡分开工偏早，这次结算可能赶在周一 0:00 之前")
+                    }
+                    log("⏱ 卡分开工：${out.pick.name} ${out.pick.durationMin} 分钟")
+                }
+                Decision(out.kind, out.pick.name, out.why, out.pick.sub, cause = "rank-task")
+            }
+
+            is RankOutcome.Care -> Decision(out.kind, "冲榜前照顾", out.why, cause = "rank-care")
+
+            is RankOutcome.Stop -> {
+                saveRankJson(if (out.state.running) out.state.encode() else out.state.copy(mode = st.mode).encode())
+                log("🏁 冲榜收工：${out.why}")
+                Decision(Kind.IDLE, "冲榜收工", out.why, cause = "rank-stop")
+            }
+
+            is RankOutcome.Waiting -> {
+                if (out.untilMs > 0L) armAt(out.untilMs.coerceAtLeast(nowMs + 1_000L), "rank-wait")
+                Decision(Kind.IDLE, "冲榜待命", out.why, cause = "rank-wait")
+            }
+        }
+    }
+
     private fun decide(snap: Snapshot): Decision {
         activeStep = null
+        rankBranch(snap)?.let { return it }
         var why = ""
         var code = ""
         val d = when {
