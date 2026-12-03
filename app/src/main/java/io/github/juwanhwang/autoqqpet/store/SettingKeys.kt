@@ -135,6 +135,17 @@ object SettingKeys {
     val SETTLE_BUFFER_S = i("settle_buffer_s", 5, "结算等待", "任务时间到了之后，等多少秒再去结算；设得太小，服务器可能还没结清而拒绝", 0L..300L)
     val LOG_KEEP_DAYS = i("log_keep_days", 3, "日志保留天数", "按天的日志文件保留几天，含今天，1 到 14", 1L..14L)
 
+    // —— 冲榜（v3 新增）：连续做学工冲榜，含周日跨零点卡分 ——
+    val RANK_RUN = b("rank_run", false, "冲榜", "冲榜总开关。打开后按下面选的模式连续做学工，达到总时长上限或手动关闭才停", exp = true)
+    val RANK_MODE = Def(
+        "rank_mode", Type.STRING, "work_cut", "冲榜模式",
+        "work_cut=工分榜卡分：周日 20:00 开 4 小时打工，结算落在周一 0:00 之后；study_cut=学分榜卡分：周日 21:45 开 135 分钟学习；normal=立即冲榜：不等时刻，每趟挑最长的一档",
+        choices = listOf("work_cut", "study_cut", "normal"),
+        experimental = true,
+    )
+    val RANK_CAP_MIN = i("rank_cap_min", 1440, "冲榜总时长上限", "连续冲榜最多跑多少分钟，到点自动收工；0=不限", 0L..10080L)
+    val RANK_CONTINUE = b("rank_continue_after_cut", true, "卡分后继续冲榜", "卡分那一趟完成后接着按普通冲榜跑；关掉则做完卡分就收工", exp = true)
+    
     val ALL: List<Def> = listOf(
         AUTO_ON, ATTR, ADV_MODE, AUTO_GOAL, STUDY_BRAKE, ADV_MAX, ADV_ONLY_NAME, ADV_WEATHER_RECALL_ON, WORK_CAREER, HIRE_ALERT_ON, RECALL_ON, RECALL_MODE, RECALL_EXTERNAL_ON, HIRE_ON, SCHEDULE_JSON,
         GOLD_RESERVE, ATTR_LOSS_BUDGET, STAMINA_FLOOR, CLEAN_FLOOR, FEED_FULL_ON, AUTO_BUY, BISCUIT_PRICE, SOAP_PRICE, HIRE_MAX, PK_ON, PK_BLACKLIST_ON_LOSS, PK_MAX,
@@ -143,7 +154,7 @@ object SettingKeys {
         FRIEND_CARE_ON, FRIEND_CARE_MAX, FRIEND_CARE_FLOOR, FRIEND_ONECLICK_ON, FRIEND_ONECLICK_MAX, DAILY_REPORT_ON,
         MAIL_CLAIM_ON, SETTLE_CLAIM_ON, ATTR_READ_ON, EXP_READ_ON, PK_MARGIN, SPARK_ON, SPARK_MAX, SPARK_PER_ROUND, SPARK_REMIND_ON,
         SPARK_TONIGHT_ON, SPARK_TONIGHT_AT, SPARK_RETURN_ON, PAT_ON, PAT_SPARK_ONLY, HIRED_POLL_ON, FEED_PUSH_ON,
-        ALARM_CLOCK_ON, SCREEN_PAUSE_ON, NOTIFY_OPEN, NIGHT_PAUSE_ON, NIGHT_PAUSE_START, NIGHT_PAUSE_END, SHORT_ADV_GAP_S, SETTLE_BUFFER_S, LOG_KEEP_DAYS,
+        ALARM_CLOCK_ON, SCREEN_PAUSE_ON, NOTIFY_OPEN, NIGHT_PAUSE_ON, NIGHT_PAUSE_START, NIGHT_PAUSE_END, SHORT_ADV_GAP_S, SETTLE_BUFFER_S, LOG_KEEP_DAYS,RANK_RUN, RANK_MODE, RANK_CAP_MIN, RANK_CONTINUE,
     )
 
     private val BY_KEY = ALL.associateBy { it.key }
