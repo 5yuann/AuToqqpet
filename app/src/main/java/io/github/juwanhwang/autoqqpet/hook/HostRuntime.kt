@@ -12,6 +12,8 @@ import io.github.juwanhwang.autoqqpet.optimizer.RunnerConfig
 import io.github.juwanhwang.autoqqpet.optimizer.RunnerView
 import io.github.juwanhwang.autoqqpet.optimizer.Scheduler
 import io.github.juwanhwang.autoqqpet.optimizer.TickStatus
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankPushConfig
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankPushStore
 import io.github.juwanhwang.autoqqpet.pet.DailyStore
 import io.github.juwanhwang.autoqqpet.pet.FriendManager
 import io.github.juwanhwang.autoqqpet.pet.FriendPolicy
@@ -145,6 +147,13 @@ object HostRuntime {
             pullSettings = { SideStore.refreshSettings() },
             jobCache = jobCache,
             screenInteractive = { screenOn() },
+            liveRankJson = { settings()?.getString(SettingKeys.RANK_PUSH_JSON.key, "") ?: "" },
+            saveRankJson = { json -> settings()?.edit()?.putString(SettingKeys.RANK_PUSH_JSON.key, json)?.apply() },
+            rankConfig = { settings()?.let { RankPushStore.config(it) } ?: RankPushConfig() },
+            liveRankSwitch = { settings()?.let { sp ->
+                (if (SettingKeys.bool(sp, SettingKeys.RANK_RUN)) "1" else "0") + "|" +
+                    SettingKeys.string(sp, SettingKeys.RANK_MODE)
+            } ?: "0|none" },
         )
         PLog.i(TAG, "🎯 当前配置：${cfg.summary()}")
     }
