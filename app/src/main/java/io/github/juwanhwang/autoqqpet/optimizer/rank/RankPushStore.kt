@@ -34,6 +34,10 @@ object RankPushStore {
         if (sp == null) return RankPushConfig()
         return runCatching {
             RankPushConfig(
+                workCutStartMin = K.int(sp, K.RANK_WORK_START_MIN),
+                workCutMinutes = K.int(sp, K.RANK_WORK_MIN),
+                studyCutStartMin = K.int(sp, K.RANK_STUDY_START_MIN),
+                studyCutMinutes = K.int(sp, K.RANK_STUDY_MIN),
                 capMinutes = K.int(sp, K.RANK_CAP_MIN),
                 continueAfterCut = K.bool(sp, K.RANK_CONTINUE),
             )

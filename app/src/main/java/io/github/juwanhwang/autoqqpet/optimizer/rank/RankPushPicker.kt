@@ -12,8 +12,15 @@ import io.github.juwanhwang.autoqqpet.pet.SceneOption
  */
 object RankPushPicker {
 
-    /** 选中条目。[exact] = 是否真的命中了目标时长；false 时要提示用户“没有这个档位”。 */
-    data class Pick(val name: String, val sub: Long, val durationMin: Int, val exact: Boolean)
+    /** 选中条目。[exact] = 真的命中了目标时长；false 时提示“目录无此档位”。
+     *  [shortOfTarget] = 目录里最长一档都短于目标，这一趟跨不过 0:00，卡分必废，调用方应直接不发。 */
+    data class Pick(
+        val name: String,
+        val sub: Long,
+        val durationMin: Int,
+        val exact: Boolean,
+        val shortOfTarget: Boolean = false,
+    )
 
     /** 按目标时长挑：先找完全相等，再找“不小于目标的最小”，最后退到最长可用。 */
     fun pick(candidates: List<SceneOption>, targetMin: Int): Pick? {
@@ -29,7 +36,7 @@ object RankPushPicker {
             return Pick(it.first.name, it.first.subEventType, it.second, exact = false)
         }
         val longest = sized.maxByOrNull { it.second } ?: return null
-        return Pick(longest.first.name, longest.first.subEventType, longest.second, exact = false)
+        return Pick(longest.first.name, longest.first.subEventType, longest.second, exact = false, shortOfTarget = true)
     }
 
     /** 普通冲榜：挑最长可用的一档（少切换、少空档，每分钟都是分）。 */

@@ -87,6 +87,10 @@ object RankBridge {
                 else RankPushPicker.pickLongest(pool)
                 if (pick == null) {
                     RankOutcome.Stop(RankFlow.stop(state, "目录里没有可用条目"), "目录里没有可用条目")
+                } else if (pick.shortOfTarget) {
+                    // 最长一档都短于目标：发出去也跨不过 0:00，这趟卡分必废，不如当场收工并说清原因
+                    val why = "目录里最长只有 ${pick.durationMin} 分钟，够不到卡分需要的 $targetMin 分钟"
+                    RankOutcome.Stop(RankFlow.stop(state, why), why)
                 } else {
                     val band = state.band(nowMs)
                     val why = buildString {

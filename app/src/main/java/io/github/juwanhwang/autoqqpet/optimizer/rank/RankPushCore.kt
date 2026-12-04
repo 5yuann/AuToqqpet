@@ -165,25 +165,34 @@ object RankMath {
     }
 
     /**
-     * 本期卡分的开工时刻 = 下周一 0:00 − 时长。
-     * [startMin] 是用户配置的“周日几点”（社区默认 20:00 / 21:45），只用于**校验和兜底**：
-     * 若推导出的开工时刻比配置时刻晚超过 10 分钟，说明时长与时刻不匹配（多半是用户改了一个没改另一个），
-     * 以推导值为准并返回 [CutPlan.mismatch] = true，由界面提醒。
+     * 本期卡分的开工时刻：**以用户配置的周日时刻为准**（默认 20:00 / 21:45），
+     * 只受一条硬约束——`开工 + 时长` 必须 ≥ 周一 0:00，否则这一趟结算落在 0 点之前，卡分当场作废。
      *
-     * 已经错过本周窗口（推导时刻不在未来）时返回 null —— 宁可不做，也不迟开一趟把卡分做成普通任务。
+     * 用户把时长改短、又没动时刻时，开工时刻会**自动顺延**到 `周一 0:00 − 时长`（宁晚不早），
+     * 并返回 [CutPlan.mismatch] = true 由界面提示。开工时刻被填到周一 0:00 之后的，按 0:00 算。
+     *
+     * 已经错过本周窗口（开工时刻不在未来）时返回 null —— 宁可不做，也不迟开一趟把卡分做成普通任务。
      */
     fun cutPlan(now: LocalDateTime, mode: RankMode, cfg: RankPushConfig): CutPlan? {
         if (mode != RankMode.WORK_CUT && mode != RankMode.STUDY_CUT) return null
         val durMin = cfg.cutMinutes(mode)
         if (durMin <= 0) return null
         val monday = nextMondayMidnight(now)
-        val start = monday.minusMinutes(durMin.toLong())
-        if (!start.isAfter(now)) return null
-        // 与“同一个周一”对应的周日时刻（用户配置值）比：差超过 10 分钟就是时长/时刻只改了一个
+        // 用户设的“周日几点”，对应本期这个周一的前一天；填到周一 0:00 之后的一律按 0:00 算
         val configured = monday.toLocalDate().minusDays(1)
             .atStartOfDay().plusMinutes(cfg.cutStartMin(mode).toLong())
-        val mismatch = kotlin.math.abs(java.time.Duration.between(configured, start).toMinutes()) > 10
-        return CutPlan(start = start, monday = monday, durationMin = durMin, weekKey = weekKey(monday), mismatch = mismatch)
+        val wanted = if (configured.isAfter(monday)) monday else configured
+        // 硬约束：开工 + 时长必须跨过周一 0:00；不够长就顺延到刚好能跨过的时刻
+        val needed = monday.minusMinutes(durMin.toLong())
+        val start = if (wanted.isBefore(needed)) needed else wanted
+        if (!start.isAfter(now)) return null
+        return CutPlan(
+            start = start,
+            monday = monday,
+            durationMin = durMin,
+            weekKey = weekKey(monday),
+            mismatch = start != wanted,
+        )
     }
 
     /**
