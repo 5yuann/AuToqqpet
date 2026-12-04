@@ -118,14 +118,31 @@ class Backend(context: Context) {
     val rankMode: String get() = string(KEY_RANK_MODE, "normal")
 
     fun setRankOn(value: Boolean) = guard {
+        val was = bool(KEY_RANK_RUN, false)
         prefs.edit().putBoolean(KEY_RANK_RUN, value).apply()
         touched()
+        // 从关到开＝用户要重新开一轮：先把状态机复位再下发开关。
+        // 状态机收工时会把 mode 留着当“已收工”标记（防止跑到上限后自己又续跑），
+        // 副作用是方式/榜单都没变时，引擎分不清“用户重拨”和“进程重启读回旧状态”，
+        // 会一直停在已收工、静默交回最优调度——看起来就是“冲榜开着，却按工分/属性优先跑”。
+        if (value && !was) {
+            val fresh = "{\"mode\":\"NONE\",\"goal\":\"" +
+                (if (rankGoal == "work") "WORK" else "STUDY") +
+                "\",\"active\":false,\"startedAtMs\":0,\"accumulatedMin\":0,\"cutWeekKey\":\"\"," +
+                "\"cutStartedAtMs\":0,\"cutDurationMin\":0,\"cutCrossed\":false," +
+                "\"capMinutes\":" + rankCapMin + ",\"stoppedReason\":\"\"}"
+            prefs.edit().putString(KEY_RANK_PUSH_JSON, fresh).apply()
+            Store.mergeSettingsLocal(ctx, mapOf(KEY_RANK_PUSH_JSON to fresh))
+            setOpt(KEY_RANK_PUSH_JSON, fresh)
+        }
         setOpt(KEY_RANK_RUN, value)
-        // 开关打开时把方式一并下发：QQ 侧默认是 none，不补发就算开了也不接管
+        // 开关打开时把方式与榜单一并下发：QQ 侧默认是 none，不补发就算开了也不接管；
+        // 榜单丢过一次就会退回默认学分榜，选了工分榜的人会莫名按学分跑。
         if (value) {
             val m = if (rankMode == "none") "normal" else rankMode
             if (m != rankMode) prefs.edit().putString(KEY_RANK_MODE, m).apply()
             setOpt(KEY_RANK_MODE, m)
+            setOpt(KEY_RANK_GOAL, rankGoal)
         }
     }
 
@@ -400,6 +417,8 @@ class Backend(context: Context) {
         const val KEY_RANK_CAP_MIN = "rank_cap_min"
         const val KEY_RANK_GOAL = "rank_goal"
         const val KEY_RANK_CONTINUE = "rank_continue"
+        /** 冲榜状态机快照（由 QQ 侧引擎写；界面只在“重新开冲榜”时复位它）。 */
+        const val KEY_RANK_PUSH_JSON = "rank_push_json"
         const val SETOPT = "setopt"
         const val KEY_ALERT_DISMISSED = "alert_dismissed"
         const val PROJECT_URL = "https://github.com/Juwan-Hwang/Autoqqpet"
