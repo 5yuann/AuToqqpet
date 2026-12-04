@@ -82,6 +82,12 @@ object SettingKeys {
     )
     /** 冲榜总时长上限（分钟）。 */
     val RANK_CAP_MIN = i("rank_cap_min", 24 * 60, "冲榜总时长上限", "冲榜累计跑到这个分钟数就停，默认 1440 分钟（24 小时）", 60L..4320L)
+    /** 冲哪个榜。 */
+    val RANK_GOAL = Def(
+        "rank_goal", Type.STRING, "study", "冲哪个榜",
+        "work=工分榜（打工，按工分/小时选档）；study=学分榜（上课，按学分/小时选档，目录无学分时退属性/小时）。卡分模式下由卡分方式强制覆盖。",
+        choices = listOf("work", "study"),
+    )
     /** 卡分完成后自动转普通冲榜。 */
     val RANK_CONTINUE = b("rank_continue", true, "卡分后续挂", "卡分那一趟跑完后是否接着普通冲榜，直到手动停或达上限。")
     /** 工分卡分：周日开工时刻（当天 0 点起的分钟数，1200 = 20:00）。 */
