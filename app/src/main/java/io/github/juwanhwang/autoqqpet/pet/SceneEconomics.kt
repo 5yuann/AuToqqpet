@@ -14,9 +14,10 @@ data class CourseInfo(
     val cleanCost: Int,      // 清洁消耗
     val durationMin: Int,    // 时长(分钟，向上取整，用于疲劳/预算统计)
     val durationSec: Long = 0,   // 精确秒数，用于排到期结算
-    /** 目录明确给出的学分（"学分N"）；没给就是 0，调用方应退回属性收益。 */
-    val credits: Int = 0,
     val canDo: Boolean,
+    /** 目录明确给出的学分（"学分N"）；没给就是 0，调用方应退回属性收益。
+     *  必须放在 canDo 之后：旧代码有些地方用位置参数构造，插在前面会把 Boolean 挤到 Int 位。 */
+    val credits: Int = 0,
 ) {
     /** 学分/小时：学分榜选档的唯一可比量；目录没给学分时为 0。 */
     val creditsPerHour: Double get() = if (durationMin <= 0) 0.0 else credits * 60.0 / durationMin
