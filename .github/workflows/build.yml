@@ -20,6 +20,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # 固定签名：runner 每次都是干净环境，~/.android/debug.keystore 会被重新随机生成，
+      # 于是每次产出的 APK 签名都不一样，装新版只能先卸载。把这份 keystore 缓存住，
+      # 后续构建复用同一把 key，就能直接覆盖安装。
+      - name: Restore fixed debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -35,6 +43,11 @@ jobs:
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
       - name: Assemble release
         run: ./gradlew --no-daemon assembleRelease
+      # 把签名指纹打出来：两次构建的 SHA256 一致，才说明可以覆盖安装
+      - name: Show signing cert
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          keytool -printcert -jarfile "$APK" | grep -E "Owner|SHA256" | head -4
       - name: Verify recon capability stripped from release
         # 抓包/调试命令只在 src/debug：release dex 里不应出现这些标记。
         run: |
