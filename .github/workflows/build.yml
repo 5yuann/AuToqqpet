@@ -10,6 +10,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -37,6 +40,19 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           P=$(sdkmanager --list 2>/dev/null | grep -oE "platforms;android-37[^ ]*" | sort -u | head -1)
           [ -n "$P" ] && sdkmanager "$P" || true
+      # 版本号带构建号 + 冲榜诊断：装没装上、引擎读到什么，跑一次就知道
+      - name: Stamp version and inject rank diag
+        run: |
+          RC=$(( 65 + ${GITHUB_RUN_NUMBER} ))
+          sed -i "s/versionCode 65/versionCode ${RC}/" app/build.gradle
+          sed -i "s/versionName \"2.2.1\"/versionName \"2.2.1-b${GITHUB_RUN_NUMBER}\"/" app/build.gradle
+          F=app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt
+          sed -i 's|private var lastRankBand: String = ""|private var lastRankDiagAt: Long = 0L\n    private var lastRankBand: String = ""|' "$F"
+          sed -i 's|val raw = liveRankSwitch()|val raw = liveRankSwitch(); if (nowMs - lastRankDiagAt > 120_000L) { lastRankDiagAt = nowMs; log("🔎 冲榜读到：" + raw) }|' "$F"
+          echo "--- build.gradle ---"
+          grep -n 'versionCode\|versionName' app/build.gradle
+          echo "--- AutoRunner ---"
+          grep -n '冲榜读到\|lastRankDiagAt' "$F"
       - name: EULA in sync
         run: python3 tools/sync_eula.py --check
       - name: Unit tests
@@ -72,6 +88,14 @@ jobs:
         if: always()
         with:
           name: autoqqpet-screens
-          path: app/build/outputs/roborazzi/
+          path: app/build/outputs/reborazzi/
           retention-days: 14
           if-no-files-found: ignore
+      # 打个 Release：平板上点链接直接下 APK，不用再解压 zip
+      - name: Publish Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${GITHUB_RUN_NUMBER}" out/*.apk \
+            --title "b${GITHUB_RUN_NUMBER}" --notes "autoqqpet $(grep -oP 'versionName "\K[^"]+' app/build.gradle)" || true
