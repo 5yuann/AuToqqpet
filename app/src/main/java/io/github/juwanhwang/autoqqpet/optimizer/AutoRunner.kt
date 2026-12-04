@@ -840,6 +840,9 @@ class AutoRunner(
     /** 最近一次提示过的收益档（变化才提示一次）。 */
     private var lastRankBand: String = ""
 
+    /** 最近一次提示过的“开着但已收工”原因（变化才提示，不刷屏）。 */
+    private var lastRankIdleNote: String = ""
+
     private fun yieldBandOf(minutes: Int): String = when {
         minutes < RankRules.DECAY1_MIN -> "100%"
         minutes < RankRules.DECAY2_MIN -> "25%"
@@ -875,6 +878,12 @@ class AutoRunner(
             if (st.running) {
                 saveRankJson(RankFlow.stop(st, "用户关闭冲榜").encode())
                 log("🏁 冲榜收工：用户关闭")
+                lastRankIdleNote = ""
+            } else if (mode != RankMode.NONE && lastRankIdleNote != "off|$mode") {
+                // 界面存了方式、引擎却读到开关关着：要么用户确实关了，要么这次 rank_run 没同步到 QQ 侧。
+                // 后者就是“界面开着冲榜、实际按最优调度跑”的另一种成因，给一条日志便于对账。
+                lastRankIdleNote = "off|$mode"
+                log("🏁 冲榜未接管：引擎读到开关是关的（界面存的方式=${mode.cn}）；若界面显示已开启，就是这次没同步到 QQ 侧，重选一次冲榜即可")
             }
             return null
         }
@@ -883,11 +892,20 @@ class AutoRunner(
             // 上一次是自己收工的（到上限 / 次数耗尽）：同模式同榜单不自动重启，等用户关掉再拨开。
             // 但用户改了冲哪个榜就是新意图，必须重新开局；否则一直停在“已收工”，
             // 被普通决策（金币/工分/属性优先）接管，看起来就是“切榜无效、还按属性跑”。
-            if (st.stoppedReason.isNotEmpty() && st.mode == mode && st.goal == goal) return null
+            if (st.stoppedReason.isNotEmpty() && st.mode == mode && st.goal == goal) {
+                // 这条以前是静默的，用户只看到“冲榜开着”却一直跑最优调度，无从判断。
+                // 同一个收工原因只提示一次，避免每轮刷屏。
+                if (lastRankIdleNote != st.stoppedReason) {
+                    lastRankIdleNote = st.stoppedReason
+                    log("⚠️ 冲榜开关开着，但上一轮已收工（${st.stoppedReason}）；本轮先按原来的干活方式跑，在界面上重新选一次「冲榜」即会重开")
+                }
+                return null
+            }
             val cfg0 = rankConfig()
             st = RankFlow.start(mode, nowMs, cfg0.capMinutes, goal = goal)
             saveRankJson(st.encode())
             lastRankBand = yieldBandOf(st.elapsedMin(nowMs))
+            lastRankIdleNote = ""
             log("🚩 冲榜开始：${mode.cn}｜${goal.cn}（总时长上限 ${cfg0.capMinutes} 分钟）")
         }
         // 冲榜方式变了（立即冲榜 ↔ 卡分）：按新模式重新开局。
@@ -899,6 +917,7 @@ class AutoRunner(
                 goal = goal,
             )
             saveRankJson(st.encode())
+            lastRankIdleNote = ""
             log("🔄 冲榜方式改为 ${mode.cn}，重新开局")
         }
         val cfg = rankConfig()
