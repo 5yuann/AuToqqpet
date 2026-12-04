@@ -79,6 +79,7 @@ import io.github.juwanhwang.autoqqpet.ui.components.FadingText
 import io.github.juwanhwang.autoqqpet.ui.components.GlyphBadge
 import io.github.juwanhwang.autoqqpet.ui.components.Glyphs
 import io.github.juwanhwang.autoqqpet.ui.components.IconButtonCircle
+import io.github.juwanhwang.autoqqpet.ui.components.NumberStepper
 import io.github.juwanhwang.autoqqpet.ui.components.PetGlyph
 import io.github.juwanhwang.autoqqpet.ui.components.PetMood
 import io.github.juwanhwang.autoqqpet.ui.components.Pill
@@ -191,18 +192,28 @@ fun HomeScreen(live: LiveState, onOpen: (Route) -> Unit) {
                         SectionLabel("怎么干活")
                         SegmentedPicker(
                             options = Copy.homeModes.map { SegmentOption(it.key, it.label) },
-                            selectedKey = snap.mode,
-                            onSelect = { backend.setMode(it); live.refresh() },
+                            selectedKey = if (backend.rankOn) Copy.RANK_MODE.key else snap.mode,
+                            onSelect = { key ->
+                                // 冲榜不写 adv_mode：它靠 rank_run 接管决策，原干活方式留着当回落
+                                if (key == Copy.RANK_MODE.key) {
+                                    backend.setRankOn(true)
+                                } else {
+                                    if (backend.rankOn) backend.setRankOn(false)
+                                    backend.setMode(key)
+                                }
+                                live.refresh()
+                            },
                             contentDescription = "干活方式",
                         )
                         Spacer(Modifier.height(Space.sm))
                         FadingText(
-                            Copy.modes.firstOrNull { it.key == snap.mode }?.detail.orEmpty(),
+                            if (backend.rankOn) Copy.RANK_MODE.detail
+                            else Copy.modes.firstOrNull { it.key == snap.mode }?.detail.orEmpty(),
                             AevumType.caption, c.inkMuted,
                             modifier = Modifier.padding(horizontal = Space.xs),
                         )
                         AnimatedVisibility(
-                            visible = snap.mode == "custom",
+                            visible = snap.mode == "custom" && !backend.rankOn,
                             enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
                             exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
                         ) {
@@ -211,11 +222,15 @@ fun HomeScreen(live: LiveState, onOpen: (Route) -> Unit) {
                                 AevumButton("编辑排班", onClick = { onOpen(Route.SCHEDULE) }, tone = ButtonTone.SECONDARY, glyph = Glyphs.Calendar)
                             }
                         }
+                        AnimatedVisibility(
+                            visible = backend.rankOn,
+                            enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
+                            exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
+                        ) {
+                            RankPanel(live)
+                        }
                     }
                 }
-            }
-            item(key = "rank") {
-                Staggered(4) { RankBlock(live) }
             }
             item(key = "focus") {
                 Staggered(4) {
@@ -573,70 +588,114 @@ private fun Modifier.linkClick(label: String, onClick: () -> Unit): Modifier {
 // ── 冲榜 ─────────────────────────────────────────
 
 /**
- * 冲榜开关与方式。开关写 rank_run、方式写 rank_mode（normal / work_cut / study_cut），
- * 都走通用 setopt 通道，QQ 侧下一次决策就接管；界面只负责展示与下发。
+ * 冲榜配置（「怎么干活」第四项展开后的内容）。
+ *
+ * 选中「冲榜」本身就等于打开 rank_run；这里只调参数：方式、开工时刻、单趟时长、总上限、卡分续挂。
+ * 全部走 setopt 下发给 QQ 侧，下一轮决策生效；adv_mode 保持原值，冲榜停了自动回落。
  */
 @Composable
-private fun RankBlock(live: LiveState) {
+private fun RankPanel(live: LiveState) {
     val backend = live.backend
     val c = Aevum.colors
-    val on = backend.rankOn
     val mode = backend.rankMode
-    Column {
-        SectionLabel("冲榜", trailing = { if (on) Pill("接管中", c.accent, dot = true) })
-        AevumCard(contentPadding = PaddingValues(Space.lg)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(Radius.md))
-                    .clickable(
-                        role = Role.Switch,
-                        onClickLabel = if (on) "关闭冲榜" else "开启冲榜",
-                    ) {
-                        backend.setRankOn(!on)
+    val cutting = mode == "work_cut" || mode == "study_cut"
+    val study = mode == "study_cut"
+    val startMin = if (study) backend.rankStudyStartMin else backend.rankWorkStartMin
+    val durMin = if (study) backend.rankStudyMin else backend.rankWorkMin
+    // 周日开工时刻按当天 0 点起的分钟数存；结算 = 开工 + 时长，跨过 1440 才算跨过周一 0:00
+    fun hhmm(min: Int): String {
+        val m = ((min % 1440) + 1440) % 1440
+        return "%02d:%02d".format(m / 60, m % 60)
+    }
+    val end = startMin + durMin
+    val valid = end >= 1440
+
+    Column(Modifier.padding(top = Space.md)) {
+        SectionLabel("冲榜方式")
+        SegmentedPicker(
+            options = listOf(
+                SegmentOption("normal", "立即冲"),
+                SegmentOption("work_cut", "工分卡分"),
+                SegmentOption("study_cut", "学分卡分"),
+            ),
+            selectedKey = mode,
+            onSelect = { backend.setRankMode(it); live.refresh() },
+            contentDescription = "冲榜方式",
+        )
+        Spacer(Modifier.height(Space.sm))
+        FadingText(
+            if (cutting) {
+                if (valid) "结算落在周一 ${hhmm(end)}，跨过 0:00，这趟卡分有效。"
+                else "结算会落在周日 ${hhmm(end)}，不够跨过 0:00；到点会自动顺延到 ${hhmm(1440 - durMin)} 开工。"
+            } else if (mode == "none") {
+                "冲榜方式还没选，点上面任一方式就会开始接管。"
+            } else {
+                "不卡分：按目录里最长的一档往上冲，跑完接下一趟。"
+            },
+            AevumType.caption,
+            if (cutting && !valid) c.inkMuted else c.accent,
+            modifier = Modifier.padding(horizontal = Space.xs),
+        )
+        AnimatedVisibility(visible = cutting) {
+            Column {
+                Spacer(Modifier.height(Space.lg))
+                SectionLabel(if (study) "学分榜 · 周日开工时刻" else "工分榜 · 周日开工时刻")
+                NumberStepper(
+                    value = startMin,
+                    range = 0..(23 * 60 + 55),
+                    unit = "",
+                    onChange = {
+                        if (study) backend.setRankStudyStart(it) else backend.setRankWorkStart(it)
                         live.refresh()
-                    }
-                    .padding(vertical = Space.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (on) "冲榜已开" else "冲榜", style = AevumType.bodyStrong, color = c.ink)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        if (on) "托管会先按冲榜跑，跑完再回到排班"
-                        else "开了以后托管优先冲榜，最多跑满设定的时长",
-                        style = AevumType.caption, color = c.inkMuted,
-                    )
-                }
-                Spacer(Modifier.width(Space.md))
-                AevumSwitch(on)
+                    },
+                    presets = if (study) listOf(21 * 60 + 45, 22 * 60 + 30, 23 * 60) else listOf(20 * 60, 21 * 60, 22 * 60),
+                    step = 5,
+                    formatValue = { hhmm(it) },
+                )
+                Spacer(Modifier.height(Space.lg))
+                SectionLabel("这一趟跑多久")
+                NumberStepper(
+                    value = durMin,
+                    range = 15..600,
+                    unit = "分钟",
+                    onChange = {
+                        if (study) backend.setRankStudyMin(it) else backend.setRankWorkMin(it)
+                        live.refresh()
+                    },
+                    presets = if (study) listOf(135, 180, 240) else listOf(240, 300, 360),
+                    step = 5,
+                )
             }
-            AnimatedVisibility(visible = on) {
-                Column {
-                    Spacer(Modifier.height(Space.md))
-                    SectionLabel("冲榜方式")
-                    SegmentedPicker(
-                        options = listOf(
-                            SegmentOption("normal", "立即冲"),
-                            SegmentOption("work_cut", "工分卡分"),
-                            SegmentOption("study_cut", "学分卡分"),
-                        ),
-                        selectedKey = mode,
-                        onSelect = { backend.setRankMode(it); live.refresh() },
-                        contentDescription = "冲榜方式",
-                    )
-                    Spacer(Modifier.height(Space.sm))
-                    FadingText(
-                        when (mode) {
-                            "work_cut" -> "先把工分压到榜单线以下，跑完接普通冲榜。"
-                            "study_cut" -> "先把学分压到榜单线以下，跑完接普通冲榜。"
-                            else -> "不卡分，直接按最优策略往上冲。"
-                        },
-                        AevumType.caption, c.inkMuted,
-                        modifier = Modifier.padding(horizontal = Space.xs),
-                    )
+        }
+        Spacer(Modifier.height(Space.lg))
+        SectionLabel("总时长上限")
+        NumberStepper(
+            value = backend.rankCapMin,
+            range = 60..4320,
+            unit = "分钟",
+            onChange = { backend.setRankCap(it); live.refresh() },
+            presets = listOf(360, 720, 1440),
+            step = 60,
+        )
+        Spacer(Modifier.height(Space.lg))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Radius.md))
+                .clickable(role = Role.Switch) {
+                    backend.setRankContinue(!backend.rankContinue)
+                    live.refresh()
                 }
+                .padding(vertical = Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("卡分跑完接着冲", style = AevumType.bodyStrong, color = c.ink)
+                Spacer(Modifier.height(2.dp))
+                Text("关掉就只在卡分那一趟结束后收工", style = AevumType.caption, color = c.inkMuted)
             }
+            Spacer(Modifier.width(Space.md))
+            AevumSwitch(backend.rankContinue)
         }
     }
 }
