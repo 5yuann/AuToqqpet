@@ -14,8 +14,16 @@ data class CourseInfo(
     val cleanCost: Int,      // 清洁消耗
     val durationMin: Int,    // 时长(分钟，向上取整，用于疲劳/预算统计)
     val durationSec: Long = 0,   // 精确秒数，用于排到期结算
+    /** 目录明确给出的学分（"学分N"）；没给就是 0，调用方应退回属性收益。 */
+    val credits: Int = 0,
     val canDo: Boolean,
-)
+) {
+    /** 学分/小时：学分榜选档的唯一可比量；目录没给学分时为 0。 */
+    val creditsPerHour: Double get() = if (durationMin <= 0) 0.0 else credits * 60.0 / durationMin
+
+    /** 属性点/小时：目录不给学分时的替代指标（上课的主产出确实是属性）。 */
+    val attrPerHour: Double get() = if (durationMin <= 0) 0.0 else attrGain * 60.0 / durationMin
+}
 
 /** 一个岗位的结构化经济数据。 */
 data class JobInfo(
@@ -69,6 +77,13 @@ object SceneEconomics {
     /** f15 的“+10点”（工分/经验）。 */
     private val POINTS_RE = Regex("(\\d+)\\s*点")
 
+    /** 学分：目录/结算文案里的“学分 N”。与工分（点数）分开抓，别混为一谈。 */
+    private val CREDITS_RE = Regex("学分\\s*[+＋]?\\s*(\\d+)")
+
+    /** 从任意文本里提“学分N”。没有就是 0。 */
+    fun creditsOf(vararg texts: String): Int =
+        texts.mapNotNull { CREDITS_RE.find(it)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
+
     /** 从任意文本里提工分/经验点数。 */
     fun pointsOf(vararg texts: String): Int =
         texts.mapNotNull { POINTS_RE.find(it)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
@@ -110,6 +125,7 @@ object SceneEconomics {
             staminaCost = STAMINA_RE.find(c.cost)?.groupValues?.get(1)?.toIntOrNull() ?: 0,
             cleanCost = CLEAN_RE.find(c.cost)?.groupValues?.get(1)?.toIntOrNull() ?: 0,
             durationMin = durationMinutes(c.duration), durationSec = durationSecondsOf(c.duration),
+            credits = creditsOf(c.reward, c.extra, c.description),
             canDo = c.canDo,
         )
     }
