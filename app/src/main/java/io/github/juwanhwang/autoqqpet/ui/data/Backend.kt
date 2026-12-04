@@ -165,6 +165,15 @@ class Backend(context: Context) {
         setOpt(key, value)
     }
 
+    /** 冲哪个榜（rank_goal）：work=工分榜 / study=学分榜。 */
+    val rankGoal: String get() = string(KEY_RANK_GOAL, "study")
+
+    fun setRankGoal(value: String) = guard {
+        prefs.edit().putString(KEY_RANK_GOAL, value).apply()
+        touched()
+        setOpt(KEY_RANK_GOAL, value)
+    }
+
     fun setRankWorkStart(v: Int) = setRankInt(KEY_RANK_WORK_START_MIN, v)
     fun setRankWorkMin(v: Int) = setRankInt(KEY_RANK_WORK_MIN, v)
     fun setRankStudyStart(v: Int) = setRankInt(KEY_RANK_STUDY_START_MIN, v)
@@ -389,6 +398,7 @@ class Backend(context: Context) {
         const val KEY_RANK_STUDY_START_MIN = "rank_study_start_min"
         const val KEY_RANK_STUDY_MIN = "rank_study_min"
         const val KEY_RANK_CAP_MIN = "rank_cap_min"
+        const val KEY_RANK_GOAL = "rank_goal"
         const val KEY_RANK_CONTINUE = "rank_continue"
         const val SETOPT = "setopt"
         const val KEY_ALERT_DISMISSED = "alert_dismissed"
