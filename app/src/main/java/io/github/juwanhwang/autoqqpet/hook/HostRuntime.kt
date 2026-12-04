@@ -152,8 +152,9 @@ object HostRuntime {
             rankConfig = { settings()?.let { RankPushStore.config(it) } ?: RankPushConfig() },
             liveRankSwitch = { settings()?.let { sp ->
                 (if (SettingKeys.bool(sp, SettingKeys.RANK_RUN)) "1" else "0") + "|" +
-                    SettingKeys.string(sp, SettingKeys.RANK_MODE)
-            } ?: "0|none" },
+                    SettingKeys.string(sp, SettingKeys.RANK_MODE) + "|" +
+                    SettingKeys.string(sp, SettingKeys.RANK_GOAL)
+            } ?: "0|none|study" },
         )
         PLog.i(TAG, "🎯 当前配置：${cfg.summary()}")
     }
