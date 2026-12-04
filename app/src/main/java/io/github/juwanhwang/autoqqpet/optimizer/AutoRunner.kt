@@ -861,7 +861,14 @@ class AutoRunner(
         // 第三段是“冲哪个榜”；旧格式只有两段，缺省按学分榜（与旧行为一致）
         val goal = RankGoal.of(parts.getOrNull(2)?.trim())
 
-        var st = RankPushState.decode(liveRankJson()).copy(goal = goal)
+        val saved = RankPushState.decode(liveRankJson())
+        // 用户改了“冲哪个榜”：即使本轮已经收工也要落盘，否则进程一重启又读回旧榜单，
+        // 继续按属性/学分跑，界面上就会表现成“切了工分榜没用”。
+        if (saved.goal != goal && saved.running) {
+            saveRankJson(saved.copy(goal = goal).encode())
+            log("🎯 冲哪个榜改为 ${goal.cn}，下一趟按它挑")
+        }
+        var st = saved.copy(goal = goal)
 
         // 开关关着 / 模式 none：以设置为准，落盘的运行态不能自己续命
         if (!on || mode == RankMode.NONE) {
@@ -873,13 +880,26 @@ class AutoRunner(
         }
 
         if (!st.running) {
-            // 上一次是自己收工的（到上限 / 次数耗尽）：不自动重启，等用户关掉再拨开
-            if (st.stoppedReason.isNotEmpty() && st.mode == mode) return null
+            // 上一次是自己收工的（到上限 / 次数耗尽）：同模式同榜单不自动重启，等用户关掉再拨开。
+            // 但用户改了冲哪个榜就是新意图，必须重新开局；否则一直停在“已收工”，
+            // 被普通决策（金币/工分/属性优先）接管，看起来就是“切榜无效、还按属性跑”。
+            if (st.stoppedReason.isNotEmpty() && st.mode == mode && st.goal == goal) return null
             val cfg0 = rankConfig()
             st = RankFlow.start(mode, nowMs, cfg0.capMinutes, goal = goal)
             saveRankJson(st.encode())
             lastRankBand = yieldBandOf(st.elapsedMin(nowMs))
-            log("🚩 冲榜开始：${mode.cn}（总时长上限 ${cfg0.capMinutes} 分钟）")
+            log("🚩 冲榜开始：${mode.cn}｜${goal.cn}（总时长上限 ${cfg0.capMinutes} 分钟）")
+        }
+        // 冲榜方式变了（立即冲榜 ↔ 卡分）：按新模式重新开局。
+        // 不清会话的话，旧 mode 会一直跑下去，用户切了卡分也看不到任何变化。
+        if (st.running && st.mode != mode) {
+            st = RankFlow.start(
+                mode, nowMs,
+                st.capMinutes.takeIf { it > 0 } ?: rankConfig().capMinutes,
+                goal = goal,
+            )
+            saveRankJson(st.encode())
+            log("🔄 冲榜方式改为 ${mode.cn}，重新开局")
         }
         val cfg = rankConfig()
         val cutMode = st.mode == RankMode.WORK_CUT || st.mode == RankMode.STUDY_CUT
