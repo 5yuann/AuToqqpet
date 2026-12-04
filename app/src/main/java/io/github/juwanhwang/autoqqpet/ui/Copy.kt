@@ -28,8 +28,12 @@ object Copy {
 
     fun autoGoalLabel(key: String): String = autoGoals.firstOrNull { it.key == key }?.label ?: "属性优先"
 
-    /** 主页「怎么干活」只摆日常三挡；学习优先/打工优先是旧逻辑挡，收在设置里（modeLabel 仍认全部）。 */
-    val homeModes = modes.filter { it.key in listOf("auto", "only", "custom") }
+    /** 冲榜（主页「怎么干活」第四项）。它的 key **不写进 adv_mode**：引擎不认识这个值，
+     *  选中它时只打开 rank_run，冲榜分支在决策链里优先级最高，原 adv_mode 保持不变。 */
+    val RANK_MODE = Mode("rank", "冲榜", "托管优先冲榜：按下面的方式跑，跑完回到原来的干活方式。")
+
+    /** 主页「怎么干活」：日常三档 + 冲榜；学习优先/打工优先是旧逻辑档，收在设置里（modeLabel 仍认全部）。 */
+    val homeModes = modes.filter { it.key in listOf("auto", "only", "custom") } + RANK_MODE
 
     fun modeLabel(key: String): String = modes.firstOrNull { it.key == key }?.label ?: modes.first().label
 
