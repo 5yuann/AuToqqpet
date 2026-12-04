@@ -950,7 +950,7 @@ class AutoRunner(
                         ).encode()
                     )
                     log(
-                        "⏱ 卡分开工：${out.pick.name} ${out.pick.durationMin} 分钟，“ +
+                        "⏱ 卡分开工：${out.pick.name} ${out.pick.durationMin} 分钟，" +
                             if (crosses) "结算跨过周一 0:00，这趟就是卡分趟" else "还跨不过 0:00，这趟先垫场"
                     )
                 }
