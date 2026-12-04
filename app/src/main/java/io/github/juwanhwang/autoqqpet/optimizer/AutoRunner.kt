@@ -21,6 +21,7 @@ import io.github.juwanhwang.autoqqpet.pet.TaskManager
 import io.github.juwanhwang.autoqqpet.optimizer.rank.RankBridge
 import io.github.juwanhwang.autoqqpet.optimizer.rank.RankFlow
 import io.github.juwanhwang.autoqqpet.optimizer.rank.RankMath
+import io.github.juwanhwang.autoqqpet.optimizer.rank.RankGoal
 import io.github.juwanhwang.autoqqpet.optimizer.rank.RankMode
 import io.github.juwanhwang.autoqqpet.optimizer.rank.RankOutcome
 import io.github.juwanhwang.autoqqpet.optimizer.rank.RankPushConfig
@@ -854,10 +855,13 @@ class AutoRunner(
     private fun rankBranch(snap: Snapshot): Decision? {
         val nowMs = System.currentTimeMillis()
         val raw = liveRankSwitch()
-        val on = raw.substringBefore('|').trim() == "1"
-        val mode = RankMode.of(raw.substringAfter('|', "none").trim().uppercase())
+        val parts = raw.split('|')
+        val on = parts.getOrNull(0)?.trim() == "1"
+        val mode = RankMode.of(parts.getOrNull(1)?.trim()?.uppercase())
+        // 第三段是“冲哪个榜”；旧格式只有两段，缺省按学分榜（与旧行为一致）
+        val goal = RankGoal.of(parts.getOrNull(2)?.trim())
 
-        var st = RankPushState.decode(liveRankJson())
+        var st = RankPushState.decode(liveRankJson()).copy(goal = goal)
 
         // 开关关着 / 模式 none：以设置为准，落盘的运行态不能自己续命
         if (!on || mode == RankMode.NONE) {
@@ -872,7 +876,7 @@ class AutoRunner(
             // 上一次是自己收工的（到上限 / 次数耗尽）：不自动重启，等用户关掉再拨开
             if (st.stoppedReason.isNotEmpty() && st.mode == mode) return null
             val cfg0 = rankConfig()
-            st = RankFlow.start(mode, nowMs, cfg0.capMinutes)
+            st = RankFlow.start(mode, nowMs, cfg0.capMinutes, goal = goal)
             saveRankJson(st.encode())
             lastRankBand = yieldBandOf(st.elapsedMin(nowMs))
             log("🚩 冲榜开始：${mode.cn}（总时长上限 ${cfg0.capMinutes} 分钟）")
@@ -880,23 +884,30 @@ class AutoRunner(
         val cfg = rankConfig()
         val cutMode = st.mode == RankMode.WORK_CUT || st.mode == RankMode.STUDY_CUT
 
-        // 卡分只做一趟：开工时刻已钉住且已过结算点 -> 转普通冲榜或收工
+        // 卡分收尾：只有“刚发出去的这趟跨过周一 0:00”才算成功；
+        // 单趟最长 2 小时（打工）/ 45 分（学习），凑不到 240/135 分钟时就是多趟垫场。
         if (cutMode && st.cutStartedAtMs > 0L &&
             nowMs >= st.cutStartedAtMs + st.cutDurationMin * 60_000L + 90_000L
         ) {
-            val next = RankFlow.afterCut(st, cfg, nowMs)
-            // 收工时保留 mode：它是“本轮已收工”的标记，否则下一轮会被当成新会话又开一遍
-            saveRankJson(if (next.running) next.encode() else next.copy(mode = st.mode).encode())
-            if (next.running) {
-                log("✅ 卡分这一趟已结算，转普通冲榜续挂")
-                st = next
+            if (!st.cutCrossed) {
+                st = st.copy(cutStartedAtMs = 0L, cutDurationMin = 0, cutCrossed = false)
+                saveRankJson(st.encode())
+                log("⏳ 这趟没跨过 0:00（垫场），继续下一趟")
             } else {
-                log("🏁 卡分完成，收工：${next.stoppedReason}")
-                return Decision(Kind.IDLE, "冲榜收工", next.stoppedReason, cause = "rank-stop")
+                val next = RankFlow.afterCut(st, cfg, nowMs)
+                // 收工时保留 mode：它是“本轮已收工”的标记，否则下一轮会被当成新会话又开一遍
+                saveRankJson(if (next.running) next.encode() else next.copy(mode = st.mode).encode())
+                if (next.running) {
+                    log("✅ 卡分已跨过 0:00，转普通冲榜续挂（${next.goal.cn}）")
+                    st = next
+                } else {
+                    log("🏁 卡分完成，收工：${next.stoppedReason}")
+                    return Decision(Kind.IDLE, "冲榜收工", next.stoppedReason, cause = "rank-stop")
+                }
             }
         }
 
-        // 卡分：到点前只等着，绝不抢跑（早一秒都可能把结算拖到周一 0:00 之前）
+        // 卡分：到点前只等着，绝不抢跑（抢跑会把这一趟挤不进 22:00 的计分窗口）
         if (cutMode) {
             val plan = RankMath.cutPlan(java.time.LocalDateTime.now(), st.mode, cfg)
             if (plan != null) {
@@ -925,14 +936,23 @@ class AutoRunner(
             RankOutcome.NotMine -> null
 
             is RankOutcome.Task -> {
-                if (cutMode && st.cutStartedAtMs == 0L) {
-                    saveRankJson(st.copy(cutStartedAtMs = nowMs, cutDurationMin = out.pick.durationMin).encode())
-                    val mondayMs = RankMath.nextMondayMidnight(java.time.LocalDateTime.now())
-                        .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    if (!RankMath.cutCrossesMidnight(nowMs, out.pick.durationMin, mondayMs)) {
-                        log("⚠️ 卡分开工偏早，这次结算可能赶在周一 0:00 之前")
-                    }
-                    log("⏱ 卡分开工：${out.pick.name} ${out.pick.durationMin} 分钟")
+                if (cutMode) {
+                    // 卡分的目标是跨过周一 0:00（帖子实测：跨点额外 +156 工分 / +115 学分）
+                    val monday = RankMath.nextMondayMidnight(java.time.LocalDateTime.now())
+                    val mondayMs = monday.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    val crosses = RankMath.cutCrossesMidnight(nowMs, out.pick.durationMin, mondayMs)
+                    saveRankJson(
+                        st.copy(
+                            cutStartedAtMs = nowMs,
+                            cutDurationMin = out.pick.durationMin,
+                            cutCrossed = crosses,
+                            cutWeekKey = st.cutWeekKey.ifBlank { RankMath.weekKey(monday) },
+                        ).encode()
+                    )
+                    log(
+                        "⏱ 卡分开工：${out.pick.name} ${out.pick.durationMin} 分钟，“ +
+                            if (crosses) "结算跨过周一 0:00，这趟就是卡分趟" else "还跨不过 0:00，这趟先垫场"
+                    )
                 }
                 Decision(out.kind, out.pick.name, out.why, out.pick.sub, cause = "rank-task")
             }
