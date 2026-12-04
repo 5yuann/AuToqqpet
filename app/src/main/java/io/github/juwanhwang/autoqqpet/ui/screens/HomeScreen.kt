@@ -236,8 +236,43 @@ fun HomeScreen(live: LiveState, onOpen: (Route) -> Unit) {
                 Staggered(4) {
                     // 学习优先 → “练什么”；打工优先 → 同一位置换成“去哪打工”；只冒险/自定义 → 隐藏
                     Column {
+                        // 冲榜开着时，这一栏换成“冲哪个榜”：原来的金币/工分/属性只服务最优调度，
+                        // 对冲榜毫无影响，放在这里只会误导。
                         AnimatedVisibility(
-                            visible = snap.mode == "mix",
+                            visible = backend.rankOn,
+                            enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
+                            exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
+                        ) {
+                            Column {
+                                SectionLabel("冲哪个榜")
+                                SegmentedPicker(
+                                    options = listOf(
+                                        SegmentOption("work", "工分榜"),
+                                        SegmentOption("study", "学分榜"),
+                                    ),
+                                    selectedKey = backend.rankGoal,
+                                    onSelect = { backend.setRankGoal(it); live.refresh() },
+                                    contentDescription = "冲哪个榜",
+                                )
+                                Spacer(Modifier.height(Space.sm))
+                                FadingText(
+                                    when {
+                                        backend.rankMode == "work_cut" ->
+                                            "工分卡分已锁定工分榜：卡分那几趟和之后的续跑都只打工。"
+                                        backend.rankMode == "study_cut" ->
+                                            "学分卡分已锁定学分榜：卡分那几趟和之后的续跑都只上课。"
+                                        backend.rankGoal == "work" ->
+                                            "按工分/小时选档，一直跑每分钟工分最高的岗位。"
+                                        else ->
+                                            "按学分/小时选档；目录没给学分数值时退回属性/小时。"
+                                    },
+                                    AevumType.caption, c.inkMuted,
+                                    modifier = Modifier.padding(horizontal = Space.xs),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = snap.mode == "mix" && !backend.rankOn,
                             enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
                             exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
                         ) {
@@ -252,14 +287,14 @@ fun HomeScreen(live: LiveState, onOpen: (Route) -> Unit) {
                             }
                         }
                         AnimatedVisibility(
-                            visible = snap.mode == "work",
+                            visible = snap.mode == "work" && !backend.rankOn,
                             enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
                             exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
                         ) {
                             CareerPicker(backend, live.dataVersion) { live.refresh() }
                         }
                         AnimatedVisibility(
-                            visible = snap.mode == "auto",
+                            visible = snap.mode == "auto" && !backend.rankOn,
                             enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
                             exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
                         ) {
@@ -298,7 +333,7 @@ fun HomeScreen(live: LiveState, onOpen: (Route) -> Unit) {
                             }
                         }
                         AnimatedVisibility(
-                            visible = snap.mode == "only",
+                            visible = snap.mode == "only" && !backend.rankOn,
                             enter = if (reduced) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
                             exit = if (reduced) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut(),
                         ) {
@@ -602,13 +637,14 @@ private fun RankPanel(live: LiveState) {
     val study = mode == "study_cut"
     val startMin = if (study) backend.rankStudyStartMin else backend.rankWorkStartMin
     val durMin = if (study) backend.rankStudyMin else backend.rankWorkMin
-    // 周日开工时刻按当天 0 点起的分钟数存；结算 = 开工 + 时长，跨过 1440 才算跨过周一 0:00
     fun hhmm(min: Int): String {
         val m = ((min % 1440) + 1440) % 1440
         return "%02d:%02d".format(m / 60, m % 60)
     }
-    val end = startMin + durMin
-    val valid = end >= 1440
+
+    // 卡分靠跨过周一 0:00 拿额外分，所以窗口截止看 0:00，不是 22:00
+    val windowMin = 24 * 60 - startMin
+    val valid = windowMin > 0
 
     Column(Modifier.padding(top = Space.md)) {
         SectionLabel("冲榜方式")
@@ -625,12 +661,12 @@ private fun RankPanel(live: LiveState) {
         Spacer(Modifier.height(Space.sm))
         FadingText(
             if (cutting) {
-                if (valid) "结算落在周一 ${hhmm(end)}，跨过 0:00，这趟卡分有效。"
-                else "结算会落在周日 ${hhmm(end)}，不够跨过 0:00；到点会自动顺延到 ${hhmm(1440 - durMin)} 开工。"
+                if (valid) "开工 ${hhmm(startMin)}，离周一 0:00 还有 $windowMin 分钟；会挑一个能跑过 0:00 且本趟分最高的档。"
+                else "开工时刻晚于 0:00，本期卡不上了；把开工时刻往前调。"
             } else if (mode == "none") {
                 "冲榜方式还没选，点上面任一方式就会开始接管。"
             } else {
-                "不卡分：按目录里最长的一档往上冲，跑完接下一趟。"
+                "不卡分：在周一 0:00 ~ 周日 22:00 的计分窗口里，一直跑每分钟收益最高的那一档。"
             },
             AevumType.caption,
             if (cutting && !valid) c.inkMuted else c.accent,
@@ -653,7 +689,7 @@ private fun RankPanel(live: LiveState) {
                     formatValue = { hhmm(it) },
                 )
                 Spacer(Modifier.height(Space.lg))
-                SectionLabel("这一趟跑多久")
+                SectionLabel("目标时长（仅作参考，实际按档位）")
                 NumberStepper(
                     value = durMin,
                     range = 15..600,
