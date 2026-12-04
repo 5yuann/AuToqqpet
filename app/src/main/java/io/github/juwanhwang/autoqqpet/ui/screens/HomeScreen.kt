@@ -69,6 +69,7 @@ import io.github.juwanhwang.autoqqpet.ui.Copy
 import io.github.juwanhwang.autoqqpet.ui.SettingsAnchor
 import io.github.juwanhwang.autoqqpet.ui.Route
 import io.github.juwanhwang.autoqqpet.ui.components.AevumButton
+import io.github.juwanhwang.autoqqpet.ui.components.AevumSwitch
 import io.github.juwanhwang.autoqqpet.ui.components.AevumCard
 import io.github.juwanhwang.autoqqpet.ui.components.AevumDialogHost
 import io.github.juwanhwang.autoqqpet.ui.components.BigToggle
@@ -212,6 +213,9 @@ fun HomeScreen(live: LiveState, onOpen: (Route) -> Unit) {
                         }
                     }
                 }
+            }
+            item(key = "rank") {
+                Staggered(4) { RankBlock(live) }
             }
             item(key = "focus") {
                 Staggered(4) {
@@ -564,6 +568,77 @@ private fun Modifier.linkClick(label: String, onClick: () -> Unit): Modifier {
             onClick = onClick,
         )
         .padding(vertical = 8.dp)
+}
+
+// ── 冲榜 ─────────────────────────────────────────
+
+/**
+ * 冲榜开关与方式。开关写 rank_run、方式写 rank_mode（normal / work_cut / study_cut），
+ * 都走通用 setopt 通道，QQ 侧下一次决策就接管；界面只负责展示与下发。
+ */
+@Composable
+private fun RankBlock(live: LiveState) {
+    val backend = live.backend
+    val c = Aevum.colors
+    val on = backend.rankOn
+    val mode = backend.rankMode
+    Column {
+        SectionLabel("冲榜", trailing = { if (on) Pill("接管中", c.accent, dot = true) })
+        AevumCard(contentPadding = PaddingValues(Space.lg)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Radius.md))
+                    .clickable(
+                        role = Role.Switch,
+                        onClickLabel = if (on) "关闭冲榜" else "开启冲榜",
+                    ) {
+                        backend.setRankOn(!on)
+                        live.refresh()
+                    }
+                    .padding(vertical = Space.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (on) "冲榜已开" else "冲榜", style = AevumType.bodyStrong, color = c.ink)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (on) "托管会先按冲榜跑，跑完再回到排班"
+                        else "开了以后托管优先冲榜，最多跑满设定的时长",
+                        style = AevumType.caption, color = c.inkMuted,
+                    )
+                }
+                Spacer(Modifier.width(Space.md))
+                AevumSwitch(on)
+            }
+            AnimatedVisibility(visible = on) {
+                Column {
+                    Spacer(Modifier.height(Space.md))
+                    SectionLabel("冲榜方式")
+                    SegmentedPicker(
+                        options = listOf(
+                            SegmentOption("normal", "立即冲"),
+                            SegmentOption("work_cut", "工分卡分"),
+                            SegmentOption("study_cut", "学分卡分"),
+                        ),
+                        selectedKey = mode,
+                        onSelect = { backend.setRankMode(it); live.refresh() },
+                        contentDescription = "冲榜方式",
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    FadingText(
+                        when (mode) {
+                            "work_cut" -> "先把工分压到榜单线以下，跑完接普通冲榜。"
+                            "study_cut" -> "先把学分压到榜单线以下，跑完接普通冲榜。"
+                            else -> "不卡分，直接按最优策略往上冲。"
+                        },
+                        AevumType.caption, c.inkMuted,
+                        modifier = Modifier.padding(horizontal = Space.xs),
+                    )
+                }
+            }
+        }
+    }
 }
 
 // ── 去哪打工（打工优先时显示）────────────────────
