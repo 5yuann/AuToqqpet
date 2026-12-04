@@ -140,6 +140,43 @@ class Backend(context: Context) {
         }
     }
 
+    /** 工分卡分：周日开工时刻（当天 0 点起的分钟数，1200 = 20:00）。 */
+    val rankWorkStartMin: Int get() = int(KEY_RANK_WORK_START_MIN, 20 * 60)
+
+    /** 工分卡分：单趟时长（分钟）。 */
+    val rankWorkMin: Int get() = int(KEY_RANK_WORK_MIN, 240)
+
+    /** 学分卡分：周日开工时刻（1305 = 21:45）。 */
+    val rankStudyStartMin: Int get() = int(KEY_RANK_STUDY_START_MIN, 21 * 60 + 45)
+
+    /** 学分卡分：单趟时长（分钟）。 */
+    val rankStudyMin: Int get() = int(KEY_RANK_STUDY_MIN, 135)
+
+    /** 冲榜总时长上限（分钟）。 */
+    val rankCapMin: Int get() = int(KEY_RANK_CAP_MIN, 24 * 60)
+
+    /** 卡分那一趟跑完是否接着普通冲榜。 */
+    val rankContinue: Boolean get() = bool(KEY_RANK_CONTINUE, true)
+
+    /** 卡分参数统一写入口：写 UI 存 + 走 setopt 下发，QQ 侧下一轮决策就按新值算。 */
+    fun setRankInt(key: String, value: Int) = guard {
+        prefs.edit().putInt(key, value).apply()
+        touched()
+        setOpt(key, value)
+    }
+
+    fun setRankWorkStart(v: Int) = setRankInt(KEY_RANK_WORK_START_MIN, v)
+    fun setRankWorkMin(v: Int) = setRankInt(KEY_RANK_WORK_MIN, v)
+    fun setRankStudyStart(v: Int) = setRankInt(KEY_RANK_STUDY_START_MIN, v)
+    fun setRankStudyMin(v: Int) = setRankInt(KEY_RANK_STUDY_MIN, v)
+    fun setRankCap(v: Int) = setRankInt(KEY_RANK_CAP_MIN, v)
+
+    fun setRankContinue(value: Boolean) = guard {
+        prefs.edit().putBoolean(KEY_RANK_CONTINUE, value).apply()
+        touched()
+        setOpt(KEY_RANK_CONTINUE, value)
+    }
+
     /** 冒险目录（与排班选冒险同一份，QQ 侧读到后回传主存）：给主页「刷哪个」拼选项。 */
     fun adventureCatalog(): List<io.github.juwanhwang.autoqqpet.pet.JobCatalog.AdventureTier> =
         io.github.juwanhwang.autoqqpet.pet.JobCatalog.decodeAdventures(
@@ -347,6 +384,12 @@ class Backend(context: Context) {
         const val KEY_AUTO_GOAL = "auto_goal"
         const val KEY_RANK_RUN = "rank_run"
         const val KEY_RANK_MODE = "rank_mode"
+        const val KEY_RANK_WORK_START_MIN = "rank_work_start_min"
+        const val KEY_RANK_WORK_MIN = "rank_work_min"
+        const val KEY_RANK_STUDY_START_MIN = "rank_study_start_min"
+        const val KEY_RANK_STUDY_MIN = "rank_study_min"
+        const val KEY_RANK_CAP_MIN = "rank_cap_min"
+        const val KEY_RANK_CONTINUE = "rank_continue"
         const val SETOPT = "setopt"
         const val KEY_ALERT_DISMISSED = "alert_dismissed"
         const val PROJECT_URL = "https://github.com/Juwan-Hwang/Autoqqpet"
