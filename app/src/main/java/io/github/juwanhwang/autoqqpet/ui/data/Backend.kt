@@ -111,6 +111,35 @@ class Backend(context: Context) {
         setOpt(KEY_ADV_ONLY_NAME, value)
     }
 
+    /** 冲榜总开关（rank_run）：写 UI 存 + 走通用 setopt 通道让 QQ 侧立即接管决策。 */
+    val rankOn: Boolean get() = bool(KEY_RANK_RUN, false)
+
+    /** 冲榜方式（rank_mode）：normal=立即冲 / work_cut=工分卡分 / study_cut=学分卡分 / none=不开。 */
+    val rankMode: String get() = string(KEY_RANK_MODE, "normal")
+
+    fun setRankOn(value: Boolean) = guard {
+        prefs.edit().putBoolean(KEY_RANK_RUN, value).apply()
+        touched()
+        setOpt(KEY_RANK_RUN, value)
+        // 开关打开时把方式一并下发：QQ 侧默认是 none，不补发就算开了也不接管
+        if (value) {
+            val m = if (rankMode == "none") "normal" else rankMode
+            if (m != rankMode) prefs.edit().putString(KEY_RANK_MODE, m).apply()
+            setOpt(KEY_RANK_MODE, m)
+        }
+    }
+
+    fun setRankMode(value: String) = guard {
+        prefs.edit().putString(KEY_RANK_MODE, value).apply()
+        touched()
+        setOpt(KEY_RANK_MODE, value)
+        // 选了方式就等于要冲，顺手把总开关打开
+        if (!bool(KEY_RANK_RUN, false)) {
+            prefs.edit().putBoolean(KEY_RANK_RUN, true).apply()
+            setOpt(KEY_RANK_RUN, true)
+        }
+    }
+
     /** 冒险目录（与排班选冒险同一份，QQ 侧读到后回传主存）：给主页「刷哪个」拼选项。 */
     fun adventureCatalog(): List<io.github.juwanhwang.autoqqpet.pet.JobCatalog.AdventureTier> =
         io.github.juwanhwang.autoqqpet.pet.JobCatalog.decodeAdventures(
@@ -316,6 +345,8 @@ class Backend(context: Context) {
         const val KEY_MODE = "adv_mode"
         const val KEY_ADV_ONLY_NAME = "adv_only_name"
         const val KEY_AUTO_GOAL = "auto_goal"
+        const val KEY_RANK_RUN = "rank_run"
+        const val KEY_RANK_MODE = "rank_mode"
         const val SETOPT = "setopt"
         const val KEY_ALERT_DISMISSED = "alert_dismissed"
         const val PROJECT_URL = "https://github.com/Juwan-Hwang/Autoqqpet"
