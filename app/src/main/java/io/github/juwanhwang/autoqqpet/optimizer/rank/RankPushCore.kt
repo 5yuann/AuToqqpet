@@ -17,6 +17,18 @@ enum class RankMode(val cn: String) {
     }
 }
 
+/** 冲哪个榜。决定普通冲榜去打工还是去上课，以及按什么指标算“收益最高”。 */
+enum class RankGoal(val cn: String) {
+    WORK("工分榜"),
+    STUDY("学分榜");
+
+    companion object {
+        /** 兼容大小写与 null；默认学分榜（与旧行为一致）。 */
+        fun of(name: String?): RankGoal =
+            values().firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: STUDY
+    }
+}
+
 /**
  * 卡分规则（**社区经验值，非官方协议常量**）。
  * 来源：QQ 频道冲榜帖。工分榜：周日 20:00 开 4 小时打工，结算落在周一 0:00 之后，额外 +156 工分；
@@ -35,9 +47,15 @@ object RankRules {
     /** 默认总时长上限（分钟），避免无人值守跑满一整天。 */
     const val DEFAULT_CAP_MINUTES = 24 * 60
 
+    /** 计分截止：周日 22:00（官方规则：分数计算周期 周一 00:00 ~ 周日 22:00）。 */
+    const val SCORING_END_MIN = 22 * 60
+
+    /** 卡分收尾安全边距（分钟）：最后一趟要在 22:00 前结算完，别把尾巴拖进结算期。 */
+    const val CUT_SAFE_MIN = 1
+
     /**
      * 唤醒提前量（秒）。只提前**醒来待命**，绝不提前开工：
-     * 提前开工会把结算时刻拽到周一 0:00 之前，卡分当场失效。
+     * 提前开工会让最后一趟挤不进计分窗口（窗口周日 22:00 截止）。
      */
     const val WAKE_LEAD_SEC = 90L
 
@@ -83,6 +101,8 @@ data class RankPushConfig(
  */
 data class RankPushState(
     val mode: RankMode = RankMode.NONE,
+    /** 冲哪个榜；卡分模式下会被 mode 强制覆盖。 */
+    val goal: RankGoal = RankGoal.STUDY,
     val active: Boolean = false,
     val startedAtMs: Long = 0L,
     val accumulatedMin: Int = 0,
@@ -91,6 +111,8 @@ data class RankPushState(
     /** 卡分任务已发出开工命令的时刻（用于校验结算是否真的跨过周一 0:00）。 */
     val cutStartedAtMs: Long = 0L,
     val cutDurationMin: Int = 0,
+    /** 刚刚发出这一趟的结算是否跨过周一 0:00；只有 true 才能收工转普通冲榜。 */
+    val cutCrossed: Boolean = false,
     val capMinutes: Int = RankRules.DEFAULT_CAP_MINUTES,
     val stoppedReason: String = "",
 ) {
@@ -106,12 +128,14 @@ data class RankPushState(
 
     fun encode(): String = JSONObject().apply {
         put("mode", mode.name)
+        put("goal", goal.name)
         put("active", active)
         put("startedAtMs", startedAtMs)
         put("accumulatedMin", accumulatedMin)
         put("cutWeekKey", cutWeekKey)
         put("cutStartedAtMs", cutStartedAtMs)
         put("cutDurationMin", cutDurationMin)
+        put("cutCrossed", cutCrossed)
         put("capMinutes", capMinutes)
         put("stoppedReason", stoppedReason)
     }.toString()
@@ -125,12 +149,14 @@ data class RankPushState(
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return IDLE
             return RankPushState(
                 mode = RankMode.of(o.optString("mode")),
+                goal = RankGoal.of(o.optString("goal")),
                 active = o.optBoolean("active", false),
                 startedAtMs = o.optLong("startedAtMs", 0L),
                 accumulatedMin = o.optInt("accumulatedMin", 0),
                 cutWeekKey = o.optString("cutWeekKey", ""),
                 cutStartedAtMs = o.optLong("cutStartedAtMs", 0L),
                 cutDurationMin = o.optInt("cutDurationMin", 0),
+                cutCrossed = o.optBoolean("cutCrossed", false),
                 capMinutes = o.optInt("capMinutes", RankRules.DEFAULT_CAP_MINUTES),
                 stoppedReason = o.optString("stoppedReason", ""),
             )
@@ -147,7 +173,24 @@ data class RankPushState(
  */
 object RankMath {
 
-    /** 下一个周一 0:00（严格在当前时刻之后）。 */
+    /** 下一个计分截止：本周日 22:00（已过则下周日）。官方：分数计算周期 周一 00:00 ~ 周日 22:00。 */
+    fun nextScoringEnd(now: LocalDateTime): LocalDateTime {
+        var end = now.toLocalDate()
+            .with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
+            .atTime(RankRules.SCORING_END_MIN / 60, RankRules.SCORING_END_MIN % 60)
+        if (!end.isAfter(now)) end = end.plusWeeks(1)
+        return end
+    }
+
+    /**
+     * 当前是否在本期计分窗口内（周一 00:00 ~ 周日 22:00）。
+     * 周日 22:00 之后到周一 0:00 是结算期尾巴，跑的任务算不进本期。
+     */
+    fun inScoringWindow(now: LocalDateTime): Boolean =
+        now.dayOfWeek != DayOfWeek.SUNDAY ||
+            now.toLocalTime() < java.time.LocalTime.of(RankRules.SCORING_END_MIN / 60, RankRules.SCORING_END_MIN % 60)
+
+    /** 下一个周一 0:00（只用于“结算期结束后重新开跑”的等待计算）。 */
     fun nextMondayMidnight(now: LocalDateTime): LocalDateTime {
         var m = now.toLocalDate()
             .with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY))
@@ -165,42 +208,44 @@ object RankMath {
     }
 
     /**
-     * 本期卡分的开工时刻：**以用户配置的周日时刻为准**（默认 20:00 / 21:45），
-     * 只受一条硬约束——`开工 + 时长` 必须 ≥ 周一 0:00，否则这一趟结算落在 0 点之前，卡分当场作废。
+     * 本期卡分的开工与截止：
+     * - 截止 = **下周一 0:00**（帖子实测：跨过 0 点结算，额外 +156 工分 / +115 学分）
+     * - 开工 = 用户设的周日时刻（默认 20:00 / 21:45）
+     * - 已过开工时刻但还没到 0 点：直接用 [now] 开跑，把剩下时间跑满
+     * - 已经过了 0 点：返回 null（本期窗口关了）
      *
-     * 用户把时长改短、又没动时刻时，开工时刻会**自动顺延**到 `周一 0:00 − 时长`（宁晚不早），
-     * 并返回 [CutPlan.mismatch] = true 由界面提示。开工时刻被填到周一 0:00 之后的，按 0:00 算。
-     *
-     * 已经错过本周窗口（开工时刻不在未来）时返回 null —— 宁可不做，也不迟开一趟把卡分做成普通任务。
+     * 官方公告写的是 22:00 截止计分，但社区实测是“跨 0 点结算多拿分”，两套说法并存。
+     * 用户选了按实测走，这里就以 0 点为准。
      */
     fun cutPlan(now: LocalDateTime, mode: RankMode, cfg: RankPushConfig): CutPlan? {
         if (mode != RankMode.WORK_CUT && mode != RankMode.STUDY_CUT) return null
         val durMin = cfg.cutMinutes(mode)
         if (durMin <= 0) return null
         val monday = nextMondayMidnight(now)
-        // 用户设的“周日几点”，对应本期这个周一的前一天；填到周一 0:00 之后的一律按 0:00 算
+        if (!monday.isAfter(now)) return null
+        // 用户设的“周日几点”，对应这个周一的前一天
         val configured = monday.toLocalDate().minusDays(1)
             .atStartOfDay().plusMinutes(cfg.cutStartMin(mode).toLong())
-        val wanted = if (configured.isAfter(monday)) monday else configured
-        // 硬约束：开工 + 时长必须跨过周一 0:00；不够长就顺延到刚好能跨过的时刻
-        val needed = monday.minusMinutes(durMin.toLong())
-        val start = if (wanted.isBefore(needed)) needed else wanted
-        if (!start.isAfter(now)) return null
+        val start = if (configured.isBefore(now)) now else configured
         return CutPlan(
             start = start,
             monday = monday,
             durationMin = durMin,
             weekKey = weekKey(monday),
-            mismatch = start != wanted,
+            mismatch = false,
         )
     }
 
     /**
-     * 发出开工命令后的跨零点校验：结算时刻（开工 + 时长）必须 ≥ 周一 0:00。
-     * 提前几十秒发起来是安全区，提前几分钟就会把卡分做废，所以这一条要在日志里落实。
+     * 这一趟能不能跨过周一 0:00：开工 + 时长 ≥ 0 点。
+     * 跨过了才能拿到帖子说的额外分，差几十秒也不行。
      */
     fun cutCrossesMidnight(cutStartedAtMs: Long, durationMin: Int, mondayMidnightMs: Long): Boolean =
         cutStartedAtMs + durationMin * 60_000L >= mondayMidnightMs
+
+    /** 旧名兼容：语义与 [cutCrossesMidnight] 一致。 */
+    fun cutSettlesBefore(nowMs: Long, durationMin: Int, deadlineMs: Long): Boolean =
+        cutCrossesMidnight(nowMs, durationMin, deadlineMs)
 
     /** 卡分唤醒时间：提前 [RankRules.WAKE_LEAD_SEC] 秒醒来待命（只醒来，不开工）。 */
     fun wakeAtForCut(plan: CutPlan): Long =
@@ -212,10 +257,11 @@ object RankMath {
 
 data class CutPlan(
     val start: LocalDateTime,
+    /** 本期计分截止（周日 22:00）。字段名保留 monday 以兼容旧调用方，语义已改。 */
     val monday: LocalDateTime,
     val durationMin: Int,
     val weekKey: String,
-    /** 配置的周日时刻与“周一 0:00 − 时长”不一致（用户改了其中一个）。 */
+    /** 保留字段，当前恒为 false。 */
     val mismatch: Boolean,
 )
 
@@ -294,12 +340,18 @@ object RankFlow {
             active = true,
             cutStartedAtMs = 0L,
             cutDurationMin = 0,
+            cutCrossed = false,
         )
     }
 
-    fun start(mode: RankMode, nowMs: Long, capMinutes: Int, cutPlan: CutPlan? = null): RankPushState =
+    fun start(mode: RankMode, nowMs: Long, capMinutes: Int, cutPlan: CutPlan? = null, goal: RankGoal = RankGoal.STUDY): RankPushState =
         RankPushState(
             mode = mode,
+            goal = when (mode) {
+                RankMode.WORK_CUT -> RankGoal.WORK
+                RankMode.STUDY_CUT -> RankGoal.STUDY
+                else -> goal
+            },
             active = true,
             startedAtMs = nowMs,
             accumulatedMin = 0,
@@ -307,6 +359,7 @@ object RankFlow {
             cutWeekKey = cutPlan?.weekKey ?: "",
             cutStartedAtMs = 0L,
             cutDurationMin = cutPlan?.durationMin ?: 0,
+            cutCrossed = false,
             stoppedReason = "",
         )
 

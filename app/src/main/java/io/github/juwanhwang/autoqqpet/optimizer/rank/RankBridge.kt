@@ -39,7 +39,14 @@ object RankBridge {
     ): RankOutcome {
         if (!state.running) return RankOutcome.NotMine
 
-        val preferStudy = state.mode == RankMode.STUDY_CUT || state.mode == RankMode.NORMAL
+        // 冲哪个榜：卡分模式钉死（工分卡分只打工、学分卡分只上课），其余听用户选的榜。
+        // 旧版把 NORMAL 写死成学习，工分榜期也会跑去上课，这里改成跟冲榜目标走。
+        val goal = when (state.mode) {
+            RankMode.WORK_CUT -> RankGoal.WORK
+            RankMode.STUDY_CUT -> RankGoal.STUDY
+            else -> state.goal
+        }
+        val preferStudy = goal == RankGoal.STUDY
         val courses = snap.rawCourses
         val jobs = snap.rawJobs
 
@@ -78,18 +85,35 @@ object RankBridge {
             }
 
             RankGate.Ready -> {
-                val targetMin = when (state.mode) {
-                    RankMode.WORK_CUT -> cfg.workCutMinutes
-                    RankMode.STUDY_CUT -> cfg.studyCutMinutes
-                    else -> 0
+                val now = java.time.Instant.ofEpochMilli(nowMs)
+                    .atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+                // 官方规则：计分周期 周一 00:00 ~ 周日 22:00，22:00 后完成的任务不算本期。
+                // 所以周日 22:00 之后不要再发活，等到周一 0:00 开下一期。
+                // 卡分要跨周一 0:00，不受 22:00 计分窗口限制；普通冲榜才看窗口
+                if (!cutMode && !RankMath.inScoringWindow(now)) {
+                    val nextOpen = RankMath.nextMondayMidnight(now)
+                    return RankOutcome.Waiting(
+                        nextOpen.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                        "本期已截止（周日 22:00），等周一 0:00 开下一期",
+                    )
                 }
-                val pick = if (targetMin > 0) RankPushPicker.pick(pool, targetMin)
-                else RankPushPicker.pickLongest(pool)
+                val deadline = RankMath.nextScoringEnd(now)
+                val remainMin = java.time.Duration.between(now, deadline).toMinutes().toInt()
+                val monday = RankMath.nextMondayMidnight(now)
+                val toMidnightMin = (java.time.Duration.between(now, monday).toMinutes() + RankRules.CUT_SAFE_MIN)
+                    .toInt().coerceAtLeast(1)
+                val pick = if (cutMode) {
+                    // 卡分：挑一个能跨过周一 0:00 的档，且本趟总分最高（帖子：4 小时打工 / 135 分钟学习）
+                    RankPushPicker.pickBestCrossing(pool, goal, toMidnightMin)
+                } else {
+                    // 普通冲榜：一直跑“每分钟收益最高”的那一档（工分/学分；学分缺失时退属性）。
+                    // 临近截止（不到一小时）只挑跑得完的档，别把尾巴拖进结算期。
+                    if (remainMin < 60) RankPushPicker.pickBestRateWithin(pool, goal, remainMin)
+                    else RankPushPicker.pickBestRate(pool, goal)
+                }
                 if (pick == null) {
-                    RankOutcome.Stop(RankFlow.stop(state, "目录里没有可用条目"), "目录里没有可用条目")
-                } else if (pick.shortOfTarget) {
-                    // 最长一档都短于目标：发出去也跨不过 0:00，这趟卡分必废，不如当场收工并说清原因
-                    val why = "目录里最长只有 ${pick.durationMin} 分钟，够不到卡分需要的 $targetMin 分钟"
+                    val why = if (cutMode) "目录里没有能跨过周一 0:00 的档，卡分收工"
+                              else "离本期截止太近，没有能跑完的档"
                     RankOutcome.Stop(RankFlow.stop(state, why), why)
                 } else {
                     val band = state.band(nowMs)
@@ -97,9 +121,11 @@ object RankBridge {
                         append(state.mode.cn)
                         append("｜已跑 ").append(state.elapsedMin(nowMs)).append(" 分钟")
                         append("｜收益档 ").append(band.cn)
-                        if (targetMin > 0) {
-                            append("｜目标 ").append(targetMin).append(" 分钟")
-                            if (!pick.exact) append("（目录无此档，取最接近的 ").append(pick.durationMin).append(" 分钟）")
+                        if (cutMode) {
+                            append("｜卡分铺时长：这趟 ").append(pick.durationMin).append(" 分钟")
+                            if (!pick.exact) append("（目录无更贴合的档位）")
+                        } else {
+                            append("｜").append(goal.cn).append("按每分钟收益选档")
                         }
                     }
                     RankOutcome.Task(kind, pick, why)
