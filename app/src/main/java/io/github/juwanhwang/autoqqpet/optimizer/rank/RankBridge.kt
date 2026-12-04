@@ -102,14 +102,18 @@ object RankBridge {
                 val monday = RankMath.nextMondayMidnight(now)
                 val toMidnightMin = (java.time.Duration.between(now, monday).toMinutes() + RankRules.CUT_SAFE_MIN)
                     .toInt().coerceAtLeast(1)
+                // 实际去哪一边就用哪一边的收益口径排序：主方向没条目回退到另一边时，
+                // 还用原榜口径会让所有候选得分全为 0（工分口径去排名课程），
+                // 排序退化成“挑最长”，看起来就像没按榜跑。
+                val pickGoal = if (kind == Kind.STUDY) RankGoal.STUDY else RankGoal.WORK
                 val pick = if (cutMode) {
                     // 卡分：挑一个能跨过周一 0:00 的档，且本趟总分最高（帖子：4 小时打工 / 135 分钟学习）
                     RankPushPicker.pickBestCrossing(pool, goal, toMidnightMin)
                 } else {
                     // 普通冲榜：一直跑“每分钟收益最高”的那一档（工分/学分；学分缺失时退属性）。
                     // 临近截止（不到一小时）只挑跑得完的档，别把尾巴拖进结算期。
-                    if (remainMin < 60) RankPushPicker.pickBestRateWithin(pool, goal, remainMin)
-                    else RankPushPicker.pickBestRate(pool, goal)
+                    if (remainMin < 60) RankPushPicker.pickBestRateWithin(pool, pickGoal, remainMin)
+                    else RankPushPicker.pickBestRate(pool, pickGoal)
                 }
                 if (pick == null) {
                     val why = if (cutMode) "目录里没有能跨过周一 0:00 的档，卡分收工"
@@ -125,7 +129,10 @@ object RankBridge {
                             append("｜卡分铺时长：这趟 ").append(pick.durationMin).append(" 分钟")
                             if (!pick.exact) append("（目录无更贴合的档位）")
                         } else {
-                            append("｜").append(goal.cn).append("按每分钟收益选档")
+                            append("｜").append(pickGoal.cn).append("按每分钟收益选档")
+                            if (pickGoal != goal) {
+                                append("（").append(goal.cn).append("没有可用条目，先按").append(pickGoal.cn).append("跑）")
+                            }
                         }
                     }
                     RankOutcome.Task(kind, pick, why)

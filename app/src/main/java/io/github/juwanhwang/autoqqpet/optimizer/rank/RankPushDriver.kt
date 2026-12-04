@@ -31,6 +31,7 @@ class RankPushDriver(
         serverCount: Int?,
         staminaFloor: Int,
         cleanFloor: Int,
+        goal: RankGoal = RankGoal.STUDY,
     ): RankOutcome {
         val nowMs = now()
         var state = load()
@@ -44,11 +45,11 @@ class RankPushDriver(
             return RankOutcome.Stop(stopped, "用户关闭冲榜")
         }
 
-        // 首次开启、或换了模式：重置会话，计时从现在开始
-        if (!state.running || state.mode != mode) {
-            state = RankFlow.start(mode, nowMs, cfg.capMinutes)
+        // 首次开启、换了模式、或换了冲哪个榜：重置会话，计时从现在开始
+        if (!state.running || state.mode != mode || state.goal != goal) {
+            state = RankFlow.start(mode, nowMs, cfg.capMinutes, goal = goal)
             save(state)
-            log("🚩 冲榜开始：${mode.cn}，总时长上限 ${cfg.capMinutes} 分钟")
+            log("🚩 冲榜开始：${mode.cn}｜${goal.cn}，总时长上限 ${cfg.capMinutes} 分钟")
         }
 
         // 卡分那一趟按预期早该结算完：按设置转普通冲榜，或直接收工
