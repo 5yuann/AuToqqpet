@@ -22,11 +22,20 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Restore fixed debug keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-v1
+      # 固定签名：从仓库密钥还原那把 keystore 到 debug keystore 的标准位置。
+      # 从此每次构建签名一致，可以直接覆盖安装，不再需要卸载。
+      - name: Install fixed debug keystore
+        env:
+          KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "::error::没配 DEBUG_KEYSTORE_B64 密钥，先按说明生成并保存"
+            exit 1
+          fi
+          mkdir -p ~/.android
+          echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
+          chmod 600 ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android | grep -i sha
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -36,7 +45,7 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           P=$(sdkmanager --list 2>/dev/null | grep -oE "platforms;android-37[^ ]*" | sort -u | head -1)
           [ -n "$P" ] && sdkmanager "$P" || true
-      - name: Register rank keys and inject diag
+      - name: Bump version and patch rank keys
         run: |
           RC=$(( 65 + ${GITHUB_RUN_NUMBER} ))
           sed -i "s/versionCode 65/versionCode ${RC}/" app/build.gradle
@@ -45,7 +54,7 @@ jobs:
           import pathlib
           root = pathlib.Path("app/src/main/java/io/github/juwanhwang/autoqqpet")
 
-          # 1) 冲榜 10 个键登记进 ALL，否则 setopt 静默拒收，QQ 侧永远读到出厂默认。
+          # 1) 冲榜 10 个键登记进 ALL，否则 setopt 静默拒收，QQ 侧只读到出厂默认。
           p = root / "store/SettingKeys.kt"
           s = p.read_text(encoding="utf-8")
           i = s.index("private val BY_KEY")
@@ -71,8 +80,7 @@ jobs:
                   print("冲榜诊断锚点没匹配，跳过")
           p2.write_text(t, encoding="utf-8")
 
-          # 3) App 侧冲榜方式默认值与 QQ 侧对齐：App 用 normal、QQ 用 none，
-          #    界面会把「立即冲」显示成选中，实际从没下发过。
+          # 3) 界面侧冲榜方式默认值与 QQ 侧对齐（界面用 normal、QQ 用 none）。
           p3 = root / "ui/data/Backend.kt"
           b = p3.read_text(encoding="utf-8")
           if 'string(KEY_RANK_MODE, "normal")' in b:
@@ -80,8 +88,8 @@ jobs:
                             'string(KEY_RANK_MODE, "none")', 1)
               print("rankMode 默认值已对齐为 none")
 
-          # 4) 开冲榜时无条件落盘方式与榜单。等于默认值也要写，不然主存里没有这个键，
-          #    QQ 侧回灌永远拿不到，只能读到 none，表现就是「开了冲榜却不接管」。
+          # 4) 开冲榜时无条件把方式和榜单落盘：等于默认值也要写，
+          #    否则主存里没这个键，QQ 侧回灌拿不到，表现是「开了却不接管」。
           old = ('            val m = if (rankMode == "none") "normal" else rankMode\n'
                  '            if (m != rankMode) prefs.edit().putString(KEY_RANK_MODE, m).apply()')
           new = ('            val m = if (rankMode == "none") "normal" else rankMode\n'
@@ -99,6 +107,7 @@ jobs:
           echo "--- 核对：诊断与默认值 ---"
           grep -n '冲榜读到' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt || echo "（未注入）"
           grep -n 'KEY_RANK_MODE, "none"' app/src/main/java/io/github/juwanhwang/autoqqpet/ui/data/Backend.kt || echo "（默认值未改）"
+          grep -n 'versionCode\|versionName' app/build.gradle
       - name: EULA in sync
         run: python3 tools/sync_eula.py --check
       - name: Unit tests
