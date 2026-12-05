@@ -22,20 +22,32 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      # 固定签名：从仓库密钥还原那把 keystore 到 debug keystore 的标准位置。
-      # 从此每次构建签名一致，可以直接覆盖安装，不再需要卸载。
-      - name: Install fixed debug keystore
+
+      # 作者推荐的做法：仓库根放 keystore.properties 即用你自己的 key。
+      # 密钥从 Actions secret 还原，别名自动探测，不依赖记忆。
+      - name: Sign with our own key
         env:
-          KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$KS_B64" ]; then
-            echo "::error::没配 DEBUG_KEYSTORE_B64 密钥，先按说明生成并保存"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::缺少 secret KEYSTORE_B64：先跑一次 make-keystore 生成"
             exit 1
           fi
-          mkdir -p ~/.android
-          echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
-          chmod 600 ~/.android/debug.keystore
-          keytool -list -keystore ~/.android/debug.keystore -storepass android | grep -i sha
+          PW="${KEYSTORE_PASSWORD:-android}"
+          echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/keystore.jks"
+          ALIAS=$(keytool -list -keystore keystore.jks -storepass "$PW" 2>/dev/null \
+            | awk -F, '/PrivateKeyEntry/ {print $1}' | head -1 | tr -d ' ')
+          if [ -z "$ALIAS" ]; then echo "::error::keystore 里没有私钥条目"; exit 1; fi
+          cat > keystore.properties <<EOF
+          storeFile=$GITHUB_WORKSPACE/keystore.jks
+          storePassword=$PW
+          keyAlias=$ALIAS
+          keyPassword=$PW
+          EOF
+          echo "alias=$ALIAS"
+          keytool -list -keystore keystore.jks -storepass "$PW" | grep -i sha
+
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -45,69 +57,75 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           P=$(sdkmanager --list 2>/dev/null | grep -oE "platforms;android-37[^ ]*" | sort -u | head -1)
           [ -n "$P" ] && sdkmanager "$P" || true
-      - name: Bump version and patch rank keys
+
+      # 版本号 + 冲榜补丁，一次性合并成一段，锚点不匹配只跳过不中断。
+      - name: Bump version and patch rank
         run: |
           RC=$(( 65 + ${GITHUB_RUN_NUMBER} ))
-          sed -i "s/versionCode 65/versionCode ${RC}/" app/build.gradle
-          sed -i "s/versionName \"2.2.1\"/versionName \"2.2.1-b${GITHUB_RUN_NUMBER}\"/" app/build.gradle
           python3 - <<'PY'
-          import pathlib
+          import pathlib, re
+          RC = int("$RC".strip())
+          RN = int("${{ github.run_number }}".strip())
           root = pathlib.Path("app/src/main/java/io/github/juwanhwang/autoqqpet")
+          g = pathlib.Path("app/build.gradle")
+          s = g.read_text(encoding="utf-8")
+          s = re.sub(r"versionCode\s+\d+", "versionCode %d" % RC, s, count=1)
+          s = re.sub(r'versionName\s+"[^"]+"', 'versionName "2.2.1-b%d"' % RN, s, count=1)
+          g.write_text(s, encoding="utf-8")
+          print("versionCode=%d versionName=2.2.1-b%d" % (RC, RN))
 
-          # 1) 冲榜 10 个键登记进 ALL，否则 setopt 静默拒收，QQ 侧只读到出厂默认。
-          p = root / "store/SettingKeys.kt"
-          s = p.read_text(encoding="utf-8")
-          i = s.index("private val BY_KEY")
-          head, tail = s[:i], s[i:]
-          if "RANK_RUN," in head:
-              print("冲榜键已登记，跳过")
-          else:
-              j = head.rindex(")")
-              add = ("    RANK_PUSH_JSON, RANK_RUN, RANK_MODE, RANK_CAP_MIN, RANK_GOAL, RANK_CONTINUE,\n"
-                     "    RANK_WORK_START_MIN, RANK_WORK_MIN, RANK_STUDY_START_MIN, RANK_STUDY_MIN,\n    ")
-              p.write_text(head[:j] + add + head[j:] + tail, encoding="utf-8")
-              print("冲榜键已登记进 ALL")
+          def patch(rel, fn, what):
+              p = root / rel
+              t = p.read_text(encoding="utf-8")
+              out = fn(t)
+              if out == t:
+                  print("SKIP %s（锚点不匹配或已打过）" % what)
+                  return
+              p.write_text(out, encoding="utf-8")
+              print("OK   %s" % what)
 
-          # 2) 冲榜开关现读打点。
-          p2 = root / "optimizer/AutoRunner.kt"
-          t = p2.read_text(encoding="utf-8")
-          if "冲榜读到" not in t:
-              if "val raw = liveRankSwitch()" in t:
-                  t = t.replace("val raw = liveRankSwitch()",
-                                'val raw = liveRankSwitch(); log("🔎 冲榜读到：" + raw)', 1)
-                  print("冲榜诊断已注入")
-              else:
-                  print("冲榜诊断锚点没匹配，跳过")
-          p2.write_text(t, encoding="utf-8")
+          KEYS = ("RANK_PUSH_JSON, RANK_RUN, RANK_MODE, RANK_GOAL, RANK_CAP_MIN, RANK_CONTINUE,\n"
+                  "        RANK_WORK_START_MIN, RANK_WORK_MIN, RANK_STUDY_START_MIN, RANK_STUDY_MIN,")
 
-          # 3) 界面侧冲榜方式默认值与 QQ 侧对齐（界面用 normal、QQ 用 none）。
-          p3 = root / "ui/data/Backend.kt"
-          b = p3.read_text(encoding="utf-8")
-          if 'string(KEY_RANK_MODE, "normal")' in b:
-              b = b.replace('string(KEY_RANK_MODE, "normal")',
-                            'string(KEY_RANK_MODE, "none")', 1)
-              print("rankMode 默认值已对齐为 none")
+          def keys(t):
+              i = t.index("val ALL: List<Def> = listOf(")
+              j = t.index("\n    )", i)
+              if "RANK_RUN" in t[i:j]:
+                  return t
+              return t[:j] + "\n        " + KEYS + t[j:]
 
-          # 4) 开冲榜时无条件把方式和榜单落盘：等于默认值也要写，
-          #    否则主存里没这个键，QQ 侧回灌拿不到，表现是「开了却不接管」。
-          old = ('            val m = if (rankMode == "none") "normal" else rankMode\n'
-                 '            if (m != rankMode) prefs.edit().putString(KEY_RANK_MODE, m).apply()')
-          new = ('            val m = if (rankMode == "none") "normal" else rankMode\n'
+          def mode_default(t):
+              return t.replace('string(KEY_RANK_MODE, "normal")', 'string(KEY_RANK_MODE, "none")', 1)
+
+          OLD = ('            val m = if (rankMode == "none") "normal" else rankMode\n'
+                 '            if (m != rankMode) prefs.edit().putString(KEY_RANK_MODE, m).apply()\n'
+                 '            setOpt(KEY_RANK_MODE, m)')
+          NEW = ('            val m = if (rankMode == "none") "normal" else rankMode\n'
+                 '            // 无条件落盘：等于默认值也要写。主存里没有这个键时，QQ 侧回灌拿不到，\n'
+                 '            // 只能读到出厂默认 none，表现就是「开了冲榜却不接管」。\n'
                  '            prefs.edit().putString(KEY_RANK_MODE, m)\n'
-                 '                .putString(KEY_RANK_GOAL, rankGoal).apply()')
-          if old in b:
-              b = b.replace(old, new, 1)
-              print("冲榜方式落盘已改为无条件")
-          elif "putString(KEY_RANK_MODE, m)\n" not in b:
-              print("冲榜方式落盘锚点没匹配，跳过")
-          p3.write_text(b, encoding="utf-8")
+                 '                .putString(KEY_RANK_GOAL, rankGoal).apply()\n'
+                 '            setOpt(KEY_RANK_MODE, m)')
+
+          def persist(t):
+              return t.replace(OLD, NEW, 1)
+
+          def logline(t):
+              if "冲榜读到" in t:
+                  return t
+              return t.replace("val raw = liveRankSwitch()",
+                               'val raw = liveRankSwitch(); log("🔎 冲榜读到：" + raw)', 1)
+
+          patch("store/SettingKeys.kt", keys, "冲榜键登记进 ALL")
+          patch("ui/data/Backend.kt", mode_default, "rankMode 默认值对齐 none")
+          patch("ui/data/Backend.kt", persist, "开冲榜时无条件落盘方式与榜单")
+          patch("optimizer/AutoRunner.kt", logline, "冲榜读到日志")
           PY
-          echo "--- 核对：白名单 ---"
-          sed -n '/val ALL/,/^    )/p' app/src/main/java/io/github/juwanhwang/autoqqpet/store/SettingKeys.kt | tail -4
-          echo "--- 核对：诊断与默认值 ---"
-          grep -n '冲榜读到' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt || echo "（未注入）"
-          grep -n 'KEY_RANK_MODE, "none"' app/src/main/java/io/github/juwanhwang/autoqqpet/ui/data/Backend.kt || echo "（默认值未改）"
-          grep -n 'versionCode\|versionName' app/build.gradle
+          echo "--- 核对 ---"
+          sed -n '/val ALL: List<Def>/,/^    )/p' app/src/main/java/io/github/juwanhwang/autoqqpet/store/SettingKeys.kt | grep -c RANK_ || true
+          grep -n '冲榜读到' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt || echo "日志未注入"
+          grep -n 'putString(KEY_RANK_MODE, m)$' app/src/main/java/io/github/juwanhwang/autoqqpet/ui/data/Backend.kt || echo "落盘未改"
+
       - name: EULA in sync
         run: python3 tools/sync_eula.py --check
       - name: Unit tests
@@ -118,14 +136,14 @@ jobs:
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           keytool -printcert -jarfile "$APK" | grep -E "Owner|SHA256" | head -4
-      - name: Verify recon capability stripped from release
+      - name: Verify recon stripped
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           DEX=$(mktemp -d)
           unzip -o -q "$APK" 'classes*.dex' -d "$DEX"
           HITS=$(cat "$DEX"/classes*.dex | strings -a | grep -E 'KuikPacketLogger|DebugCommands' || true)
-          if [ -n "$HITS" ]; then echo "::error::Release APK still contains debug-only recon classes:"; echo "$HITS"; exit 1; fi
-          echo "OK"
+          if [ -n "$HITS" ]; then echo "::error::Release 里还有调试类"; exit 1; fi
+          echo OK
       - name: Collect APK
         run: |
           VER=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
@@ -150,4 +168,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "build-${GITHUB_RUN_NUMBER}" out/*.apk \
-            --title "b${GITHUB_RUN_NUMBER}" --notes "autoqqpet $(grep -oP 'versionName "\K[^"]+' app/build.gradle)" || true
+            --title "b${GITHUB_RUN_NUMBER}" \
+            --notes "autoqqpet $(grep -oP 'versionName "\K[^"]+' app/build.gradle)" || true
