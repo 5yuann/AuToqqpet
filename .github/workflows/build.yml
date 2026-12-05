@@ -56,7 +56,8 @@ jobs:
           ALIAS=$(keytool -list -keystore "$KS" -storepass "$PW" 2>/dev/null \
             | awk -F, '/PrivateKeyEntry/ {print $1}' | head -1 | tr -d ' ')
           if [ -z "$ALIAS" ]; then echo "::error::keystore 里没有私钥条目，删掉缓存重跑"; exit 1; fi
-          KS_SHA=$(keytool -list -v -keystore "$KS" -storepass "$PW" | grep -m1 'SHA256:' | sed 's/.*SHA256: //')
+          KS_SHA=$(keytool -list -v -keystore "$KS" -storepass "$PW" \
+            | grep -m1 'SHA256:' | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z')
           echo "KS_SHA=$KS_SHA" >> "$GITHUB_OUTPUT"
           {
             echo "storeFile=$KS"
@@ -139,16 +140,39 @@ jobs:
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Verify signature really used
+        env:
+          KS_SHA: ${{ steps.sign.outputs.KS_SHA }}
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          APK_SHA=$(keytool -printcert -jarfile "$APK" | grep -m1 'SHA256:' | sed 's/.*SHA256: //')
-          keytool -printcert -jarfile "$APK" | grep -E "Owner|SHA256" | head -4
-          echo "apk  =$APK_SHA"
-          if [ "$APK_SHA" != "${{ steps.sign.outputs.KS_SHA }}" ]; then
-            echo "::error::APK 没有用我们提供的 key 签名，仓库签名配置没读 keystore.properties"
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then
+            echo "::error::没有找到 release APK"
+            ls -l app/build/outputs/apk/release/ || true
             exit 1
           fi
-          echo "签名一致"
+          echo "APK=$APK"
+          CERT=""
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            echo "用 apksigner 读证书：$APKSIGNER"
+            CERT=$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null \
+              | grep -m1 'SHA-256 digest' | sed 's/.*: //' | tr -d ':' | tr 'A-Z' 'a-z')
+          fi
+          if [ -z "$CERT" ]; then
+            echo "apksigner 没读到，退回 keytool（只对 v1 签名的包有效）"
+            CERT=$(keytool -printcert -jarfile "$APK" 2>/dev/null \
+              | grep -m1 'SHA256:' | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z')
+          fi
+          if [ -z "$CERT" ]; then
+            echo "::error::两种方式都读不到证书，APK 可能没签名"
+            exit 1
+          fi
+          echo "apk  =$CERT"
+          echo "keys =$KS_SHA"
+          if [ "$CERT" != "$KS_SHA" ]; then
+            echo "::error::APK 不是用我们的 key 签的，签名配置没生效"
+            exit 1
+          fi
+          echo "签名一致，可以覆盖安装"
 
       - name: Verify recon stripped
         run: |
@@ -174,7 +198,7 @@ jobs:
         if: always()
         with:
           name: autoqqpet-screens
-          path: app/build/outputs/reborazzi/
+          path: app/build/outputs/rebarazzi/
           retention-days: 14
           if-no-files-found: ignore
       - name: Publish Release
