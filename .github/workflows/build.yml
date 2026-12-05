@@ -74,7 +74,7 @@ jobs:
           P=$(sdkmanager --list 2>/dev/null | grep -oE "platforms;android-37[^ ]*" | sort -u | head -1)
           [ -n "$P" ] && sdkmanager "$P" || true
 
-      - name: Bump version and patch rank
+      - name: Bump version and patch
         env:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -124,13 +124,46 @@ jobs:
               return t.replace("val raw = liveRankSwitch()",
                                'val raw = liveRankSwitch(); log("🔎 冲榜读到：" + raw)', 1)
 
+          def jitter(t):
+              old = "    private fun arm(delayMs: Long, tag: String) = armAt(System.currentTimeMillis() + delayMs, tag)"
+              if old not in t or "jitterMs" in t:
+                  return t
+              new = (
+                  "    private fun arm(delayMs: Long, tag: String) =\n"
+                  "        armAt(System.currentTimeMillis() + jitterMs(delayMs), tag)\n"
+                  "\n"
+                  "    /** 冲榜抢分：一分不等，原样返回。只有托管才抖 ±25%，打散脚本节奏。 */\n"
+                  "    private fun jitterMs(ms: Long): Long {\n"
+                  "        if (ms <= 1_000L || rankOn()) return ms\n"
+                  "        val span = (ms / 4).coerceIn(500L, 120_000L)\n"
+                  "        return (ms + java.util.concurrent.ThreadLocalRandom.current()\n"
+                  "            .nextLong(-span, span + 1)).coerceAtLeast(1_000L)\n"
+                  "    }\n"
+                  "\n"
+                  "    @Volatile private var rankOnAt = 0L\n"
+                  "    @Volatile private var rankOnVal = false\n"
+                  "\n"
+                  "    /** 冲榜开关当前值（缓存 1 秒，免得每次 arm 都去解析一遍）。 */\n"
+                  "    private fun rankOn(): Boolean {\n"
+                  "        val now = System.currentTimeMillis()\n"
+                  "        if (now - rankOnAt < 1_000L) return rankOnVal\n"
+                  "        val p = liveRankSwitch().split('|')\n"
+                  "        val m = p.getOrNull(1)?.trim()?.uppercase()\n"
+                  "        rankOnVal = p.getOrNull(0)?.trim() == \"1\" && !m.isNullOrEmpty() && m != \"NONE\"\n"
+                  "        rankOnAt = now\n"
+                  "        return rankOnVal\n"
+                  "    }")
+              return t.replace(old, new, 1)
+
           patch("store/SettingKeys.kt", keys, "冲榜键登记进 ALL")
           patch("ui/data/Backend.kt", persist, "开冲榜时无条件落盘")
           patch("optimizer/AutoRunner.kt", logline, "冲榜读到日志")
+          patch("optimizer/AutoRunner.kt", jitter, "冲榜零等待、托管才抖动")
           PY
           echo "--- 核对 ---"
-          sed -n '/val ALL: List<Def>/,/^    )/p' app/src/main/java/io/github/juwanhwang/autoqqpet/store/SettingKeys.kt | grep -c RANK_ || true
-          grep -c '冲榜读到' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt || true
+          grep -c 'jitterMs' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt || true
+          grep -c 'rankOn' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/AutoRunner.kt || true
+          grep -c 'MIN_INTERVAL_MS = 4_000L' app/src/main/java/io/github/juwanhwang/autoqqpet/optimizer/TickGate.kt || true
 
       - name: EULA in sync
         run: python3 tools/sync_eula.py --check
@@ -153,19 +186,14 @@ jobs:
           CERT=""
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
           if [ -n "$APKSIGNER" ]; then
-            echo "用 apksigner 读证书：$APKSIGNER"
             CERT=$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null \
               | grep -m1 'SHA-256 digest' | sed 's/.*: //' | tr -d ':' | tr 'A-Z' 'a-z')
           fi
           if [ -z "$CERT" ]; then
-            echo "apksigner 没读到，退回 keytool（只对 v1 签名的包有效）"
             CERT=$(keytool -printcert -jarfile "$APK" 2>/dev/null \
-              | grep -m1 'SHA256:' | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z')
+              | grep -m1 'SHA256:' | sed 's/.*: //' | tr -d ':' | tr 'A-Z' 'a-z')
           fi
-          if [ -z "$CERT" ]; then
-            echo "::error::两种方式都读不到证书，APK 可能没签名"
-            exit 1
-          fi
+          if [ -z "$CERT" ]; then echo "::error::读不到证书，APK 可能没签名"; exit 1; fi
           echo "apk  =$CERT"
           echo "keys =$KS_SHA"
           if [ "$CERT" != "$KS_SHA" ]; then
@@ -198,7 +226,7 @@ jobs:
         if: always()
         with:
           name: autoqqpet-screens
-          path: app/build/outputs/rebarazzi/
+          path: app/build/outputs/reborazzi/
           retention-days: 14
           if-no-files-found: ignore
       - name: Publish Release
